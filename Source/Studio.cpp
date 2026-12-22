@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Studio.h"
+#if JUCE_MAC || JUCE_IOS
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 namespace jam {
 namespace {
 const Colour paper(0xfff3f1e9), ink(0xff182b28), sub(0xff64716b), mint(0xffbcf5d4),
@@ -62,7 +65,7 @@ Studio::Studio(File assets,File data):root(assets),home(data),library(assets,dat
     setSize(1110,740);startTimerHz(24);
 }
 Studio::~Studio(){stopTimer();connection.reset();save();pool.removeAllJobs(true,-1);}
-void Studio::suspend(){clearFingers();save();if(!player.get().status.playing)player.panic();}
+void Studio::suspend(){clearFingers();save();if(!player.get().status.playing && !player.songStatus().playing)player.panic();}
 void Studio::resume(){if(!connection)return;if(!player.device.getCurrentAudioDevice() || !player.device.getCurrentAudioDevice()->isPlaying())player.start();repaint();}
 void Studio::visibilityChanged(){if(!isShowing())clearFingers();}
 void Studio::focusLost(FocusChangeType){clearFingers();}
@@ -97,7 +100,7 @@ void Studio::confirm(String title,String detail,Fn fn){
 var Studio::current(){
     auto* o=new DynamicObject;var v(o);auto& s=player.settings;
     auto put=[&](Identifier k,var x){o->setProperty(k,x);};
-    put("version",1);put("style",style.id);put("font",font.id);put("bpm",bpm);put("key",key);put("bank",bank);put("pad",which);
+    put("songBank",songBank.id);put("version",1);put("style",style.id);put("font",font.id);put("bpm",bpm);put("key",key);put("bank",bank);put("pad",which);
     put("numbers",numbers);put("oct",oct);put("bars",bars);put("patch",s.patch);put("split",s.split);
     put("reverb",s.verb);put("chorus",s.chorus);put("input",s.input);put("output",s.output);put("control",s.control);
     Array<var> levels,customs,maps,likes;
@@ -108,7 +111,7 @@ var Studio::current(){
     put("levels",levels);put("pads",customs);put("map",maps);put("fav",likes);return v;
 }
 void Studio::save(){
-    saveTime=0;
+    saveTime=0;saveTrackMix();
     if(!saving||style.id.isEmpty()||font.id.isEmpty())return;
     if(!writeState(home.getChildFile("session.json"),current()))toast("无法写入设置，请检查可用空间"_u);
 }
@@ -137,7 +140,7 @@ void Studio::loadState(var v,bool first){
         }
         initPads(jlimit(0,2,int(v["bank"])));
     }
-    if(first){style=next;font=sound;}
+    if(first){style=next;font=sound;songBank=library.find(v["songBank"].toString());if(!songBank.font)songBank={};}
     load(next,sound,int(v["bpm"]),first);
 }
 void Studio::scene(bool store,int i){
@@ -148,6 +151,7 @@ void Studio::scene(bool store,int i){
     }else if(f.existsAsFile()&&!busy){loadState(JSON::parse(f),false);switchTo(0);}
     else toast("此场景尚未保存"_u);
 }
+#include "SongView.inc"
 void Studio::load(Item next,Item sound,int tempo,bool first){
     if(busy)return;
     if(next.id.isEmpty()||sound.id.isEmpty()){toast("缺少内置资源，请检查安装包"_u);return;}
@@ -156,15 +160,7 @@ void Studio::load(Item next,Item sound,int tempo,bool first){
     auto prepared=std::make_shared<std::unique_ptr<Engine>>(std::make_unique<Engine>());
     pool.addJob([weak,prepared,next,sound,tempo,first]{
         MemoryBlock bytes;
-        bool ok=false;
-        if(sound.builtIn){
-            MemoryMappedFile mapped(sound.file,MemoryMappedFile::readOnly);
-            ok=mapped.getData() && (*prepared)->loadFont(mapped.getData(),mapped.getSize(),sound.id.toStdString());
-        }else{
-            ok=sound.file.getSize()<=96*1024*1024 && sound.file.loadFileAsData(bytes)
-                && (*prepared)->loadFont(bytes.getData(),bytes.getSize());
-            bytes.reset();
-        }
+        bool ok=loadVoice(**prepared,sound);
         ok=ok && next.file.getSize()<=8*1024*1024 && next.file.loadFileAsData(bytes)
             && (*prepared)->loadStyle(bytes.getData(),bytes.getSize());
         MessageManager::callAsync([weak,prepared,ok,next,sound,tempo,first]{
@@ -187,6 +183,9 @@ void Studio::use(Item i){
     load(i.font?style:i,i.font?i:font,i.font?bpm:i.bpm);switchTo(0);
 }
 void Studio::filesDropped(const StringArray& files,int,int){
+    if(files.size()==1 && page==5 && File(files[0]).hasFileExtension("mid;midi")){
+        loadSong(URL(File(files[0])),songBank.font?songBank:font);return;
+    }
     Array<URL> urls;for(auto& f:files)urls.add(URL(File(f)));processFiles(urls);
 }
 void Studio::pick(bool folder){
@@ -242,10 +241,20 @@ void Studio::processFiles(Array<URL> urls,int op,String id){
                 ++(*counter);
             }
         }
-        MessageManager::callAsync([weak,worker,item,op,failed,count,failure,refresh]{
+        const bool trySong=op==0 && !count && urls.size()==1
+            && urls[0].getLocalFile().hasFileExtension("mid;midi");
+        MessageManager::callAsync([weak,worker,item,op,failed,count,failure,refresh,trySong,urls]{
             if(!weak)return;
             auto& s=*weak.getComponent();s.busy=false;s.library=*worker;s.batchSize=0;
+            if(trySong){s.loadSong(urls[0],s.songBank.font?s.songBank:s.font);return;}
             if(count){
+                if(s.songBank.font){
+                    auto updated=s.library.find(s.songBank.id);
+                    if(updated.file!=s.songBank.file){
+                        s.clearFingers();s.saveTrackMix();s.songBank=updated;s.sequence.reset();s.trackRows.clear();s.songFile=File();
+                        s.player.controlSong(Player::Clear);s.later();
+                    }
+                }
                 if(op==2){s.fav.removeString(item.id);s.later();}
                 s.showLibrary(item.font);s.selected=op==2?String():item.id;
                 if(refresh)s.load(s.library.find(s.style.id),s.library.find(s.font.id),s.bpm);
@@ -276,6 +285,9 @@ void Studio::edit(R r,int idx,int field){
 }
 void Studio::switchTo(int i){
     clearFingers();if(i!=3)player.learn=-1;
+    player.setSongPage(i==5);voiceTrack=-1;
+    scrub=-1;scrubFinger=-1;
+    if(i==5) refreshSongs();
     page=i;scroll=0;licence.reset();search.setVisible(i==1);
     if(isShowing())grabKeyboardFocus();resized();repaint();
 }
@@ -308,9 +320,12 @@ void Studio::resized(){
 }
 void Studio::timerCallback(){
     auto next=player.get();
+    auto previousSong=playback;
+    if(page==5)playback=player.songStatus();
     bool change=state.status.playing||next.status.playing||busy||next.status.sync_start!=state.status.sync_start
         ||state.loop.mode!=next.loop.mode || next.status.tempo!=state.status.tempo || next.status.melody_patch!=state.status.melody_patch
         || std::strcmp(next.status.chord_name,state.status.chord_name) || next.peak>.002f || state.peak>.002f;
+    if(page==5 && (previousSong.playing || playback.playing || previousSong.repeat!=playback.repeat || playback.position!=previousSong.position)) change=true;
     state=next;
     if(state.status.tempo>0 && state.status.tempo!=bpm){bpm=state.status.tempo;later();}
     int learned=player.learned.exchange(-1);
@@ -356,6 +371,7 @@ void Studio::paint(Graphics& g){
     if(page==2)drawMix(r);
     if(page==3)drawPorts(r);
     if(page==4)drawAbout(r);
+    if(page==5)drawSong(r);
     String msg=message;
    #if JUCE_IOS
     // A timer scheduled at construction may fire before the first UIKit frame.
@@ -367,7 +383,8 @@ void Studio::paint(Graphics& g){
     }
    #endif
     if(busy)msg=batchSize<0?"正在更新素材…"_u:batchSize>0?"正在导入素材   "_u+String(jmin(batchSize,progress->load()))+" / "+String(batchSize):"正在载入音源与伴奏…"_u;
-    else if(player.error.isNotEmpty())msg="音频设备不可用 · 点此重试"_u;
+    if(songBusy)msg="正在载入 MIDI 歌曲与音色库…"_u;
+    else if(!busy && player.error.isNotEmpty())msg="音频设备不可用 · 点此重试"_u;
     if(msg.isNotEmpty()){
         R alert=bounds.withSizeKeepingCentre(jmin(bounds.getWidth(),jmax(210,msg.length()*16+48)),40).withY(bounds.getBottom()-48);
         box(alert,ink.withAlpha(.96f),20);label(alert.reduced(12,1),msg,15,white,true,mid);
@@ -390,11 +407,14 @@ void Studio::drawHeader(R r){
         label(info.withTrimmedLeft(20),player.ready()?String(int(player.rate.load()/100)/10.,1)+" kHz":"载入中"_u,14,sub);
     }
     btn(info.removeFromRight(34).withSizeKeepingCentre(32,32),"•••"_u,[this]{switchTo(page==4?0:4);},page==4?1:4,15);
-    auto tabs=r.withSizeKeepingCentre(jmin(wide?396:323,r.getWidth()-10),wide?42:36);
+    auto tabs=r.withSizeKeepingCentre(jmin(wide?480:365,r.getWidth()-8),wide?42:36);
     box(tabs,ghost,12);
-    for(int i=0;i<4;i++){
-        auto t=cell(tabs.reduced(3),i,4,1);
-        btn(t,StringArray{"演奏"_u,"素材库"_u,"混音"_u,"MIDI"}[i],[this,i]{if(i==1)showLibrary(false);else switchTo(i);},i==page?1:4,wide?17:15);
+    const int pages[]={0,5,1,2,3};
+    for(int i=0;i<5;i++){
+        auto t=cell(tabs.reduced(3),i,5,1);
+        int target=pages[i];
+        btn(t,StringArray{"演奏"_u,"歌曲"_u,"素材库"_u,"混音"_u,"MIDI"}[i],
+            [this,target]{if(target==1)showLibrary(false);else switchTo(target);},target==page?1:4,wide?17:14);
     }
 }
 void Studio::drawDeck(R r){
@@ -412,7 +432,7 @@ void Studio::drawDeck(R r){
         canvas->setColour(hot);canvas->fillEllipse(centre);
         canvas->setColour(dark);canvas->fillEllipse(centre.withSizeKeepingCentre(6,6));
         float a=state.status.playing?float(fmod(state.samples/player.rate.load()*3.49,MathConstants<double>::twoPi)):1.05f;
-        Point<float> pos=disk.getCentre().getPointOnCircumference(size*.34f,a);
+        juce::Point<float> pos=disk.getCentre().getPointOnCircumference(size*.34f,a);
         canvas->setColour(mint);canvas->fillEllipse(pos.x-2,pos.y-2,4,4);
         left.removeFromLeft(7);
     }
@@ -832,11 +852,12 @@ void Studio::drawAbout(R r){
     r.reduce(0,8);int h=jmin(51,r.getHeight()/help.size());
     for(int i=0;i<help.size();i++)label(r.removeFromTop(h),help[i],wide?(i?18:23):i?15:18,i?sub:ink,i==0);
 }
-int Studio::noteAt(Point<int> p){
+int Studio::noteAt(juce::Point<int> p){
     for(auto it=keys.rbegin();it!=keys.rend();++it)if(it->first.contains(p))return it->second;
     return -1;
 }
 void Studio::clearFingers(){
+    scrub=-1;scrubFinger=-1;
     for(auto kv:fingers)if(kv.second>=0)player.note(kv.second,0);
     fingers.clear();touches.clear();listFinger=-1;
 }
@@ -852,7 +873,7 @@ void Studio::mouseDown(const MouseEvent& e){
     }
     for(auto it=hits.rbegin();it!=hits.rend();++it)if(it->r.contains(e.getPosition())){
         auto action=*it;
-        if(action.drag){touches[id]=action;action.drag(float(e.x));}else action.click();
+        if(action.drag){if(page==5 && scrubFinger<0 && action.r==songTrack)scrubFinger=id;touches[id]=action;action.drag(float(e.x));}else action.click();
         repaint();return;
     }
 }
@@ -877,6 +898,10 @@ void Studio::mouseUp(const MouseEvent& e){
             }
         }
     }
+    if(scrubFinger==id) {
+        if(scrub>=0)player.controlSong(Player::Seek,scrub);
+        scrub=-1;scrubFinger=-1;
+    }
     touches.erase(id);
     if(auto it=fingers.find(id);it!=fingers.end()){
         int k=it->second;fingers.erase(it);
@@ -891,9 +916,13 @@ void Studio::mouseWheelMove(const MouseEvent& e,const MouseWheelDetails& d){
 }
 bool Studio::keyPressed(const KeyPress& e){
     if(search.hasKeyboardFocus(false)||licence)return false;
+    if(e==KeyPress::escapeKey && page==5 && voiceTrack>=0){voiceTrack=-1;repaint();return true;}
     if(e==KeyPress::escapeKey){player.panic();player.learn=-1;clearFingers();repaint();return true;}
     if(e.getModifiers().isCommandDown())return false;
-    if(e==KeyPress::spaceKey){togglePlay();return true;}
+    if(e==KeyPress::spaceKey){
+        if(page==5)player.controlSong(Player::Toggle);else togglePlay();
+        repaint();return true;
+    }
     if(page!=0)return false;
     auto idx=String(shortcuts).indexOfChar(CharacterFunctions::toLowerCase(e.getTextCharacter()));
     if(idx>=0 && idx<20){trigger(idx);return true;}

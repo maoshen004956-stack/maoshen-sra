@@ -14,3 +14,7 @@ fi
 (cd "$out" && "${CC:-cc}" -std=gnu99 $flags -c "$root"/Vendor/libsracore/*.c)
 "${CXX:-c++}" -std=c++17 -pthread $flags -ICore Core/Engine.cpp Tests/Core/EngineTests.cpp "$out"/*.o -o "$out/tests"
 "$out/tests" "${FONT:-Resources/Sounds/GeneralUser-GS.sf3}" Resources/Styles/*.mid
+"${CXX:-c++}" -std=c++17 -pthread $flags -ICore Core/Engine.cpp Tests/Core/MidiSongTests.cpp "$out"/*.o -o "$out/songs"
+set -- Tests/Fixtures/MaoJam-Demo.mid Resources/Sounds/GeneralUser-GS.sf3
+if test -f "Resources/Sounds/FluidR3 GM.sf2"; then set -- "$@" "Resources/Sounds/FluidR3 GM.sf2"; fi
+"$out/songs" "$@"

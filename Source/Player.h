@@ -2,6 +2,7 @@
 #pragma once
 #include <juce_audio_devices/juce_audio_devices.h>
 #include "Engine.h"
+#include "MidiSong.h"
 #include <array>
 #include <atomic>
 namespace jam {
@@ -39,6 +40,14 @@ public:
     void selectPorts();
     void install(std::unique_ptr<Engine>,int bpm);
     void apply();
+    void setSongPage(bool);
+    void installSong(std::unique_ptr<SongDeck>,bool keepPosition,bool autoplay);
+    SongStatus songStatus();
+    void trackGain(int track,float gain);
+    bool instrument(int track,int key);
+    void clickGain(float gain);
+    void controlSong(int command,double time=0);
+    enum SongCommand { Toggle, Stop, Seek, Repeat, Clear, SongBpm };
     State get();
     void cmd(int id);
     void play(bool on);
@@ -65,6 +74,8 @@ private:
     void syncSettings();
     void silenceOut();
     std::unique_ptr<Engine> engine;
+    std::unique_ptr<SongDeck> deck;
+    bool songPage=false;
     std::unique_ptr<MidiInput> piano,ctrl;
     std::unique_ptr<MidiOutput> out;
     CriticalSection outLock, producer;

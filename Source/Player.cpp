@@ -86,10 +86,15 @@ void Player::audioDeviceAboutToStart(AudioIODevice* dev){
     SpinLock::ScopedLockType lock(gate);
     rate=dev->getCurrentSampleRate();
     if(engine)engine->prepare(rate);
+    if(deck)deck->prepare(rate);
 }
 void Player::audioDeviceStopped(){panic();}
 void Player::syncSettings(){
     bindings=settings.map;
+    if(deck) {
+        deck->synth->mix(0,settings.level[0]);
+        deck->synth->effects(settings.verb,settings.chorus);
+    }
     if(!engine)return;
     for(int i=0;i<5;i++)engine->mix(i,settings.level[i]);
     engine->effects(settings.verb,settings.chorus);
@@ -109,6 +114,60 @@ void Player::install(std::unique_ptr<Engine> e,int bpm){
         snapshot.status=engine->status();
     }
 }
+void Player::setSongPage(bool enabled) {
+    SpinLock::ScopedLockType lk(gate);
+    if(songPage==enabled) return;
+    if(enabled && engine) {engine->panic();snapshot.status=engine->status();snapshot.peak=0;flush=true;}
+    if(!enabled && deck) deck->play(false);
+    songPage=enabled;
+}
+bool Player::instrument(int track,int key) {
+    SpinLock::ScopedLockType lk(gate);
+    return deck && deck->synth->setInstrument(track,key);
+}
+void Player::trackGain(int track,float gain) {
+    SpinLock::ScopedLockType lk(gate);
+    if(deck)deck->synth->setTrackGain(track,gain);
+}
+void Player::clickGain(float gain) {
+    SpinLock::ScopedLockType lk(gate);
+    if(deck)deck->synth->setClickGain(gain);
+}
+SongStatus Player::songStatus() {
+    SpinLock::ScopedLockType lk(gate);
+    return deck?deck->state:SongStatus{};
+}
+void Player::installSong(std::unique_ptr<SongDeck> prepared,bool keepPosition,bool autoplay) {
+    prepared->prepare(rate);
+    prepared->synth->mix(0,settings.level[0]);
+    prepared->synth->effects(settings.verb,settings.chorus);
+    // Leave the previous bank alive until the new one is ready. Its destruction
+    // happens after releasing the audio gate, on the message thread.
+    SpinLock::ScopedLockType lk(gate);
+    if(deck) {
+        prepared->state.repeat=deck->state.repeat;
+        if(keepPosition) {
+            prepared->setSpeed(deck->state.speed);
+            prepared->seek(deck->state.position);
+            autoplay=deck->state.playing;
+        }
+    }
+    deck.swap(prepared);
+    deck->play(songPage && autoplay);
+}
+void Player::controlSong(int command,double time) {
+    std::unique_ptr<SongDeck> discarded;
+    SpinLock::ScopedLockType lk(gate);
+    if(!deck) return;
+    switch(command) {
+        case SongBpm: deck->setBpm(time);break;
+        case Toggle: deck->play(songPage && !deck->state.playing);break;
+        case Stop: deck->play(false);deck->rewind();break;
+        case Seek: deck->seek(time);break;
+        case Repeat: deck->state.repeat=!deck->state.repeat;break;
+        case Clear: discarded.swap(deck);break;
+    }
+}
 void Player::apply(){SpinLock::ScopedLockType lk(gate);syncSettings();}
 State Player::get(){SpinLock::ScopedLockType lk(gate);return snapshot;}
 void Player::cmd(int i){SpinLock::ScopedLockType lk(gate);if(engine)engine->command(i);}
@@ -121,6 +180,7 @@ void Player::loop(int bars){SpinLock::ScopedLockType lk(gate);if(engine)engine->
 void Player::panic(){
     SpinLock::ScopedLockType lk(gate);
     if(engine)engine->panic();
+    if(deck)deck->play(false);
     flush=true;for(auto& h:held)h=false;
 }
 void Player::operate(int i){
@@ -133,7 +193,18 @@ void Player::operate(int i){
 void Player::audioDeviceIOCallbackWithContext(const float* const*,int,float* const* o,int channels,int frames,const AudioIODeviceCallbackContext&){
     for(int c=0;c<channels;c++)if(o[c])FloatVectorOperations::clear(o[c],frames);
     SpinLock::ScopedTryLockType lk(gate);
-    if(!lk.isLocked() || !engine || !channels || !o[0])return;
+    if(!lk.isLocked() || !channels || !o[0])return;
+    if(songPage){
+        Event ignored;
+        while(input.pop(ignored)) {}
+        if(deck) {
+            float scratch[512];
+            for(int i=0;i<frames;i+=512)
+                deck->render(o[0]+i,channels>1 && o[1]?o[1]+i:scratch,jmin(512,frames-i));
+        }
+        return;
+    }
+    if(!engine) return;
     if(overrun.exchange(false)){engine->panic();flush=true;}
     Event e;
     while(input.pop(e)){

@@ -4,6 +4,7 @@
 #include "Performance.h"
 #include "Space.h"
 #include <mutex>
+#include <map>
 #include <vector>
 
 #define STB_VORBIS_NO_STDIO
@@ -38,9 +39,10 @@ struct ReleaseSynth {
 using Synth = std::unique_ptr<tsf,ReleaseSynth>;
 Synth loadSynth(const void* bytes,std::size_t length,const std::string& assetID) {
     static std::mutex loader;
-    static std::weak_ptr<Bank> recent;
+    static std::map<std::string,std::weak_ptr<Bank>> cache;
     const std::lock_guard<std::mutex> lock(loader);
     if (!bytes || !length) return {};
+    auto& recent=cache[assetID];
     auto bank=recent.lock();
     const bool reuse = bank && (assetID.empty()
         ? length==bank->bytes.size() && !std::memcmp(bytes,bank->bytes.data(),length)
@@ -82,11 +84,103 @@ struct Engine::Impl {
     void* context=nullptr;
     std::int64_t frame=0, clock=0;
     int rate=48000, splitPoint=72, gm=0;
-    bool sync=false, running=false;
+    bool song=false, sync=false, running=false;
+    // Dry wood block, independent of the 16 MIDI channels and the SoundFont.
+    // Generate the body resonances and the short mallet attack only once,
+    // on the loader thread. Read at device rate with linear interpolation.
+    struct WoodBlock {
+        static constexpr int samples=7680;
+        std::array<float,samples+1> sound{};
+        double index=samples;
+        float level=0,hit=0;
+        double stride=1;
+        void build() {
+            unsigned rng=7;
+            for(int i=0;i<samples;++i) {
+                double t=i/48000.;
+                rng=rng*1664525u+1013904223u;
+                double noise=(rng>>16)/32768.-1.;
+                auto mode=[t](double hz,double decay) {
+                    return std::sin(6.28318530718*hz*t)*std::exp(-decay*t);
+                };
+                sound[i]=float((1-std::exp(-9000*t))*(.39*mode(785,42)+.22*mode(1235,68)
+                          +.14*mode(2040,114)+.095*mode(3180,220)+.22*noise*std::exp(-620*t)));
+            }
+        }
+        float next(int rate) {
+            if(index>=samples)return 0;
+            int i=int(index);
+            float value=sound[i]+float(index-i)*(sound[i+1]-sound[i]);
+            index+=stride*48000./rate;
+            return value*level*hit;
+        }
+    } click;
     Chord selected;
     float gain[5]={1,1,1,1,1}, smooth=1;
     int cc7[16]{}, expression[16]{};
     bool played[16][128]{};
+    // TSF channels remain shared for MIDI program, pan, pedal and expression.
+    // Track ownership is per voice, including layered samples and their tails.
+    static constexpr int maxVoices=128;
+    int owner[maxVoices]{};
+    float voiceGain[maxVoices]{};
+    float trackGain[Engine::maxSongTracks]{};
+    int trackPreset[Engine::maxSongTracks]{};
+    void songNote(int track,int ch,int key,int velocity) {
+        auto* f=synth.get();
+        if(!f)return;
+        // A repeated key only replaces its own track's note. Preserve notes
+        // of the same pitch on the same channel in other tracks.
+        for(int i=0;i<f->voiceNum;++i) {
+            auto& v=f->voices[i];
+            if(owner[i]!=track || v.playingPreset<0 || v.playingChannel!=ch ||
+               v.playingKey!=key || v.heldSustain || v.ampenv.segment>=TSF_SEGMENT_RELEASE)continue;
+            if(f->channels->channels[ch].sustain)v.heldSustain=1;
+            else tsf_voice_end(f,&v);
+        }
+        if(!velocity)return;
+        const auto index=f->voicePlayIndex;
+        // Select a sample for this note only. Never replace the channel's
+        // program: two tracks may even play the same key on the same channel.
+        // MIDI pan, expression and pitch wheel still follow the source channel.
+        const int chosen=trackPreset[track];
+        if(chosen>=0 && (f->presets[chosen].bank==128)==(ch==9)) {
+            f->channels->activeChannel=ch;
+            tsf_note_on(f,chosen,key,velocity/127.f);
+        } else tsf_channel_note_on(f,ch,key,velocity/127.f);
+        for(int i=0;i<f->voiceNum;++i) {
+            const auto& v=f->voices[i];
+            if(v.playingPreset>=0 && v.playIndex==index) {
+                owner[i]=track;voiceGain[i]=trackGain[track];
+            }
+        }
+    }
+    static constexpr int quantum=64;
+    void renderSong(float* dst,int frames) {
+        auto* f=synth.get();
+        for(int i=0;i<f->voiceNum;++i) {
+            auto& v=f->voices[i];
+            if(v.playingPreset<0)continue;
+            const float target=trackGain[owner[i]];
+            auto& gain=voiceGain[i];
+            if(gain==target) {
+                // Multiply the stereo factors temporarily so that muted voices
+                // still advance and can be heard immediately on unmute.
+                auto l=v.panFactorLeft,r=v.panFactorRight;
+                v.panFactorLeft*=gain;v.panFactorRight*=gain;
+                tsf_voice_render(f,&v,dst,frames);
+                v.panFactorLeft=l;v.panFactorRight=r;
+            } else {
+                float tmp[2*quantum]{};
+                tsf_voice_render(f,&v,tmp,frames);
+                float step=250.f/rate; // full travel in 4 ms to avoid clicks
+                for(int j=0;j<frames;++j) {
+                    gain+=std::clamp(target-gain,-step,step);
+                    dst[j]+=tmp[j]*gain;dst[j+frames]+=tmp[j+frames]*gain;
+                }
+            }
+        }
+    }
     int programs[16]{};
     int mapped[128]{}; // 1-based output pitch per held melody key
 
@@ -129,12 +223,12 @@ struct Engine::Impl {
     void volume(int ch) {
         if (!synth) return;
         float v=float(cc7[ch]*expression[ch])/(127.f*127.f);
-        tsf_channel_set_volume(synth.get(),ch,v*v*gain[part(ch)]);
+        tsf_channel_set_volume(synth.get(),ch,v*v*(song?1.f:gain[part(ch)]));
     }
     void program(int ch,int n) {
         programs[ch]=n;
         if (!synth) return;
-        if (!tsf_channel_set_presetnumber(synth.get(),ch,n,part(ch)==1) ||
+        if (!tsf_channel_set_presetnumber(synth.get(),ch,n,song?ch==9:part(ch)==1) ||
             !synth->presets[tsf_channel_get_preset_index(synth.get(),ch)].regionNum)
             tsf_channel_set_presetindex(synth.get(),ch,synth.get_deleter().bank->fallback);
     }
@@ -248,10 +342,11 @@ Engine::~Engine()=default;
 
 bool Engine::loadFont(const void* bytes,std::size_t length,const std::string& assetID) {
     auto next=loadSynth(bytes,length,assetID);
-    if (!next || !tsf_set_max_voices(next.get(),128) || !tsf_channel_set_presetindex(next.get(),15,0))
+    if (!next || !tsf_set_max_voices(next.get(),Impl::maxVoices) || !tsf_channel_set_presetindex(next.get(),15,0))
         return false;
     tsf_set_output(next.get(),TSF_STEREO_UNWEAVED,p->rate,-4.f);
     p->synth=std::move(next);
+    if(p->song)std::fill_n(p->trackPreset,maxSongTracks,-1);
     for(int ch=0;ch<16;++ch) {
         p->program(ch,p->programs[ch]);
         p->volume(ch);
@@ -288,16 +383,21 @@ void Engine::prepare(double rate) {
     if (p->synth) tsf_set_output(p->synth.get(),TSF_STEREO_UNWEAVED,n,-4.f);
 }
 void Engine::render(float* left,float* right,int frames) {
-    constexpr int quantum=64;
+    constexpr int quantum=Impl::quantum;
     while(frames>0) {
         const int n=std::min(quantum,frames);
-        p->advance(n);
+        if(!p->song) p->advance(n);
         float block[quantum*2]{};
-        if (p->synth) tsf_render_float(p->synth.get(),block,n,0);
+        if(p->song && p->synth) p->renderSong(block,n);
+        else if (p->synth) tsf_render_float(p->synth.get(),block,n,0);
         for(int i=0;i<n;++i) {
             float a=block[i], b=block[i+n];
             if (!std::isfinite(a) || !std::isfinite(b)) a=b=0;
             p->space.process(a,b);
+            if(p->song) {
+                const float click=p->click.next(p->rate);
+                a+=click;b+=click;
+            }
             p->smooth+=.005f*(p->gain[0]-p->smooth);
             auto limit=[this](float x) {
                 x*=p->smooth;
@@ -311,6 +411,66 @@ void Engine::render(float* left,float* right,int frames) {
         if (left) left+=n;
         if (right) right+=n;
     }
+}
+void Engine::resetSong() {
+    if(!p->song) {
+        std::fill_n(p->trackGain,maxSongTracks,1.f);
+        std::fill_n(p->trackPreset,maxSongTracks,-1);
+        p->click.build();
+    }
+    p->click.index=Impl::WoodBlock::samples;
+    p->song=true;
+    auto* f=p->synth.get();
+    if(!f) return;
+    for(int i=0;i<f->voiceNum;++i) f->voices[i].playingPreset=-1;
+    p->space.reset();
+    for(int ch=0;ch<16;++ch) {
+        std::fill_n(p->played[ch],128,false);
+        p->send(0xb0|ch,64,0);
+        p->send(0xb0|ch,121,0);
+        p->send(0xe0|ch,0,64);
+        p->program(ch,0);
+    }
+}
+void Engine::setClickGain(float gain) {
+    if(!std::isfinite(gain))return;
+    p->click.level=std::clamp(gain,0.f,1.f);
+    if(!p->click.level)p->click.index=Impl::WoodBlock::samples;
+}
+void Engine::woodblock(bool accent) {
+    if(!p->song || !p->click.level)return;
+    p->click.index=0;p->click.hit=accent?1.f:.77f;
+    p->click.stride=accent?1.21:1.;
+}
+std::vector<Engine::Instrument> Engine::instruments() const {
+    std::vector<Instrument> list;
+    auto* f=p->synth.get();
+    if(f)for(int i=0;i<f->presetNum;++i) {
+        auto& patch=f->presets[i];
+        if(patch.regionNum && patch.preset<128)
+            list.push_back({int(patch.bank)*128+int(patch.preset),patch.presetName});
+    }
+    return list;
+}
+bool Engine::setInstrument(int track,int key) {
+    if(!p->song || track<0 || track>=maxSongTracks)return false;
+    if(key==-1) {p->trackPreset[track]=-1;return true;}
+    auto* f=p->synth.get();
+    if(!f || key<0 || key>0x7fffff)return false;
+    int preset=tsf_get_presetindex(f,key/128,key%128);
+    if(preset<0 || !f->presets[preset].regionNum)return false;
+    p->trackPreset[track]=preset;
+    return true;
+}
+void Engine::setTrackGain(int track,float gain) {
+    if(track>=0 && track<maxSongTracks && std::isfinite(gain))
+        p->trackGain[track]=std::clamp(gain,0.f,1.f);
+}
+void Engine::songEvent(int status,int a,int b,int track) {
+    if(!p->song || status<0x80 || status>=0xf0)return;
+    if(status<0xa0 && track>=0 && track<maxSongTracks)
+        p->songNote(track,status&15,a&127,status>=0x90?(b&127):0);
+    else p->send(status,a,b);
 }
 void Engine::command(int id) {
     if (!p->sra || id<0 || id>=SRA_CMD_COUNT) return;
