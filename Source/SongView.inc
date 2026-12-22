@@ -140,10 +140,8 @@ void Studio::loadSong(URL source,Item sound,bool replaceBank){
     songBusy=busy=true;batchSize=0;
     auto folder=home.getChildFile("Songs");
     auto prepared=std::make_shared<std::unique_ptr<SongDeck>>();
-    const auto pro=root.getChildFile("Pro");
-    pool.addJob([weak=SafePointer<Studio>(this),prepared,source,sound,replaceBank,folder,pro,
+    pool.addJob([weak=SafePointer<Studio>(this),prepared,source,sound,replaceBank,folder,
                  prior=sequence,current=songFile,origin=page]{
-        bool ready=false;
         File local=current;
         std::shared_ptr<const MidiSong> song=prior;
         auto job=[&]() -> String {
@@ -164,7 +162,6 @@ void Studio::loadSong(URL source,Item sound,bool replaceBank){
             }
             auto voice=std::make_unique<Engine>();
             if(!loadVoice(*voice,sound))return "音源载入失败，请换一套音色库"_u;
-            ready=pro.isDirectory() && voice->loadStudio(pro.getFullPathName().toStdString(),true);
             *prepared=std::make_unique<SongDeck>(song,std::move(voice));
             if(!replaceBank){
                 if(!folder.createDirectory())return "无法创建歌曲目录"_u;
@@ -181,7 +178,7 @@ void Studio::loadSong(URL source,Item sound,bool replaceBank){
             return {};
         };
         auto error=job();
-        MessageManager::callAsync([weak,prepared,sound,song,local,replaceBank,error,origin,ready]{
+        MessageManager::callAsync([weak,prepared,sound,song,local,replaceBank,error,origin]{
             if(!weak)return;
             auto& s=*weak.getComponent();
             s.songBusy=s.busy=false;
@@ -190,7 +187,6 @@ void Studio::loadSong(URL source,Item sound,bool replaceBank){
             if(autoplay && s.page!=5)s.switchTo(5);
             s.clearFingers();
             if(!replaceBank)s.saveTrackMix();
-            s.songStudioReady=ready;
             s.songFile=local;s.songBank=sound;s.sequence=song;
             if(!replaceBank)s.readTrackMix();
             s.voiceTrack=-1;s.hits.clear();
@@ -211,23 +207,19 @@ void Studio::loadSong(URL source,Item sound,bool replaceBank){
         });
     });
 }
-void Studio::chooseBank(R r,bool arranger){
+void Studio::chooseBank(R r){
     if(busy)return;
     StringArray names;
     std::vector<Item> choices;
     int currentIndex=-1;
     for(auto& item:library.items)if(item.font){
-        if(item.id==(!arranger && songBank.font?songBank:font).id)currentIndex=names.size();
+        if(item.id==(songBank.font?songBank:font).id)currentIndex=names.size();
         choices.push_back(item);
         names.add(item.name+(item.builtIn?String():"  ·  已导入"_u));
     }
-    showMenu(r,names,currentIndex,[this,choices,arranger](int i){
-        if(busy || i<0 || i>=int(choices.size()))return;
-        if(arranger){
-            if(choices[i].id==font.id)return;
-            auto choice=library.find(choices[i].id);
-            if(choice.font)load(style,choice,bpm);
-        }else if(choices[i].id!=songBank.id)loadSong({},choices[i],true);
+    showMenu(r,names,currentIndex,[this,choices](int i){
+        if(i>=0 && i<int(choices.size()) && choices[i].id!=songBank.id)
+            loadSong({},choices[i],true);
     });
 }
 static String songTime(double secs){
@@ -366,9 +358,6 @@ void Studio::drawInstruments(R area) {
         auto main=songBank.builtIn && key<128?gmTitle(key):full;
         auto detail=String(key%128+1).paddedLeft('0',3);
         if(main!=full)detail+="  "+full;
-        const int proPart=studioParts::songPart(group.drums?9:0,key/128,key%128);
-        if(songStudioReady && proPart>=0 && (player.settings.songMask&(1<<proPart)))
-            detail+="  · 专业"_u;
         box(tile,on?mint:isHot(tile)?Colour(0xff3a5a51):Colour(0xff26403a),9);
         auto txt=tile.reduced(7,2);
         if(txt.getHeight()>=41){
@@ -490,19 +479,6 @@ void Studio::drawSong(R r){
     const int gap=shortView?6:wide?16:10;
     const auto& playing=playback;
     if(wide)r=r.withSizeKeepingCentre(jmin(980,r.getWidth()),r.getHeight()-16);
-    if(songSounds){
-        auto bar=r.removeFromTop(shortView?35:wide?48:44);
-        btn(bar.removeFromRight(wide?102:62),"完成"_u,[this]{songSounds=false;hits.clear();},1,16);
-        if(has){
-            bar.removeFromRight(8);
-            btn(bar.removeFromRight(wide?106:62),playing.playing?"暂停"_u:"播放"_u,
-                [this]{player.controlSong(Player::Toggle);},2,16);
-        }
-        label(bar,"歌曲 · 音源设置"_u,wide?23:17,ink,true);
-        r.removeFromTop(gap);
-        drawSoundSettings(r,true);
-        return;
-    }
     auto header=r.removeFromTop(shortView?35:wide?48:44);
     btn(header.removeFromRight(wide?168:portrait?78:111),portrait?"+ 导入"_u:"+ 导入 MIDI"_u,[this]{pickSong();},2,wide?18:15);
     header.removeFromRight(portrait?5:gap);
@@ -525,23 +501,18 @@ void Studio::drawSong(R r){
     }
     auto list=header;
     menuBtn(list,portrait && has?"我的歌曲"_u:songs.isEmpty()?"本地歌曲"_u:"我的歌曲  ·  "_u+String(songs.size()),[this,list]{
+        if(songs.isEmpty()){pickSong();return;}
         StringArray titles;
         for(auto& f:songs)titles.add(f.getFileNameWithoutExtension());
-        titles.add("试听 · 爵士吉他"_u);
         showMenu(list,titles,songs.indexOf(songFile),[this,files=songs](int i){
-            if(i<0 || i>files.size())return;
-            auto file=i==files.size()?root.getChildFile("Jazz-Cafe.mid"):files[i];
-            loadSong(URL(file),songBank.font?songBank:font);
+            if(i>=0 && files.size()>i)loadSong(URL(files[i]),songBank.font?songBank:font);
         });
     });
     r.removeFromTop(gap);
     auto options=r.removeFromBottom(shortView?39:wide?58:104);
     auto bankArea=portrait?options.removeFromTop(46):options.removeFromLeft(options.getWidth()/2);
     if(portrait)options.removeFromTop(10);else options.removeFromLeft(24);
-    btn(bankArea.removeFromLeft(wide?128:89),"音源设置"_u,[this]{
-        if(!busy){songSounds=true;voiceTrack=-1;hits.clear();}
-    },3,wide?18:15);
-    bankArea.removeFromLeft(6);
+    label(bankArea.removeFromLeft(wide?86:64),"音色库"_u,wide?19:16,ink,true);
     menuBtn(bankArea,songBank.font?songBank.name:font.name,[this,bankArea]{chooseBank(bankArea);});
     level(options,0,"总音量"_u,!wide);
     r.removeFromBottom(gap);
@@ -555,9 +526,7 @@ void Studio::drawSong(R r){
               "选择 .mid 或 .midi 文件，导入后自动播放"_u,wide?19:15,mint,false,mid);
         auto openBtn=r.withSizeKeepingCentre(wide?220:173,shortView?32:46).withY(cy+(shortView?12:25));
         btn(openBtn,"选择 MIDI 文件"_u,[this]{pickSong();},3,17);
-        btn(controls,"试听爵士吉他  ·  Jazz Café"_u,[this]{
-            loadSong(URL(root.getChildFile("Jazz-Cafe.mid")),songBank.font?songBank:font);
-        },1,wide?18:15);
+        if(wide)label(controls,"也可以从 Finder 把 MIDI 文件拖到这里"_u,17,sub,false,mid);
         return;
     }
     auto body=r.reduced(wide?28:14,shortView?4:wide?16:10);

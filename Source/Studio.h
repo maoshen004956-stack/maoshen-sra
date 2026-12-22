@@ -72,7 +72,6 @@ private:
     String message,selected,hoverId;
     String styleFilter;
     int page=0,bank=0,key=0,which=0,main=0,bars=4,oct=4,bpm=98;
-    bool studioReady=false, mixSounds=true;
     bool busy=false,portrait=false,wide=false,shortView=false,numbers=false,showKeys=false,sounds=false;
     int64 expiry=0,saveTime=0;
     bool midiLight=false;
@@ -113,7 +112,7 @@ private:
     static bool loadVoice(Engine&,const Item&);
     void pickSong();
     void loadSong(URL,Item,bool replaceBank=false);
-    void chooseBank(R,bool arranger=false);
+    void chooseBank(R);
     void drawSong(R);
     void refreshSongs();
     File songFile;
@@ -151,7 +150,7 @@ private:
     R songTrack;
     double scrub=-1;
     int scrubFinger=-1;
-    bool songBusy=false, songSounds=false, songStudioReady=false;
+    bool songBusy=false;
     SongStatus playback;
     void drawDeck(R);
     void drawPads(R);
@@ -161,8 +160,6 @@ private:
     void drawPlay(R);
     void drawLibrary(R);
     void drawMix(R);
-    void drawSoundSettings(R,bool song=false);
-    void setStudioMask(int mask,bool song=false);
     void drawPorts(R);
     void drawAbout(R);
     void level(R,int,String,bool);

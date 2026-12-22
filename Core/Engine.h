@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 
-#include "StudioParts.h"
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -30,8 +29,6 @@ public:
     // Only pass a cache ID for immutable bundled assets.
     bool loadFont(const void*, std::size_t, const std::string& assetID = {});
     bool loadStyle(const void*, std::size_t);
-    bool loadStudio(const std::string& folder,bool forSong=false);
-    void setStudioMask(int mask); // studioParts::Part bits
     void prepare(double rate);
     void render(float* left, float* right, int frames);
     void resetSong();

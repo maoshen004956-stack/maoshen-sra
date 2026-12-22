@@ -92,13 +92,11 @@ void Player::audioDeviceStopped(){panic();}
 void Player::syncSettings(){
     bindings=settings.map;
     if(deck) {
-        deck->synth->setStudioMask(settings.songMask);
         deck->synth->mix(0,settings.level[0]);
         deck->synth->effects(settings.verb,settings.chorus);
     }
     if(!engine)return;
     for(int i=0;i<5;i++)engine->mix(i,settings.level[i]);
-    engine->setStudioMask(settings.studioMask);
     engine->effects(settings.verb,settings.chorus);
     if(engine->status().melody_patch!=settings.patch) engine->patch(settings.patch);
     engine->split(settings.split);
@@ -141,7 +139,6 @@ SongStatus Player::songStatus() {
 }
 void Player::installSong(std::unique_ptr<SongDeck> prepared,bool keepPosition,bool autoplay) {
     prepared->prepare(rate);
-    prepared->synth->setStudioMask(settings.songMask);
     prepared->synth->mix(0,settings.level[0]);
     prepared->synth->effects(settings.verb,settings.chorus);
     // Leave the previous bank alive until the new one is ready. Its destruction
