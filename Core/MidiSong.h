@@ -135,6 +135,8 @@ struct MidiSong {
             }
             last=std::max(last,tick);
         }
+        // Some sequencers append DOS line endings or NUL padding.
+        while(pos<size && (bytes[pos]==13 || bytes[pos]==10 || bytes[pos]==0))++pos;
         if (pos!=size) return Error::malformed;
         for (bool u:used) if (u) ++result.channels;
         if (!result.channels) return Error::empty;

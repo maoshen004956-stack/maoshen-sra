@@ -1,0 +1,22 @@
+[Unit]
+Description=MaoJam private MIDI catalogue
+After=network.target
+[Service]
+User=maojam
+Group=maojam
+StateDirectory=maojam
+WorkingDirectory=/opt/maojam
+ExecStart=/usr/bin/python3 -IB /opt/maojam/service.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+MemoryMax=256M
+TasksMax=48
+UMask=0077
+[Install]
+WantedBy=multi-user.target

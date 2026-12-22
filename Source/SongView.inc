@@ -480,8 +480,10 @@ void Studio::drawSong(R r){
     const auto& playing=playback;
     if(wide)r=r.withSizeKeepingCentre(jmin(980,r.getWidth()),r.getHeight()-16);
     auto header=r.removeFromTop(shortView?35:wide?48:44);
-    btn(header.removeFromRight(wide?168:111),"+ 导入 MIDI"_u,[this]{pickSong();},2,wide?18:15);
-    header.removeFromRight(gap);
+    btn(header.removeFromRight(wide?168:portrait?78:111),portrait?"+ 导入"_u:"+ 导入 MIDI"_u,[this]{pickSong();},2,wide?18:15);
+    header.removeFromRight(portrait?5:gap);
+    btn(header.removeFromRight(wide?154:portrait?81:115),"在线曲库"_u,[this]{if(!busy)cloudOpen(true);},1,wide?18:15);
+    header.removeFromRight(portrait?5:gap);
     if(has){
         btn(header.removeFromRight(wide?86:54),"移除"_u,[this]{
             if(busy)return;
@@ -498,7 +500,7 @@ void Studio::drawSong(R r){
         header.removeFromRight(gap);
     }
     auto list=header;
-    menuBtn(list,songs.isEmpty()?"本地歌曲"_u:"我的歌曲  ·  "_u+String(songs.size()),[this,list]{
+    menuBtn(list,portrait && has?"我的歌曲"_u:songs.isEmpty()?"本地歌曲"_u:"我的歌曲  ·  "_u+String(songs.size()),[this,list]{
         if(songs.isEmpty()){pickSong();return;}
         StringArray titles;
         for(auto& f:songs)titles.add(f.getFileNameWithoutExtension());

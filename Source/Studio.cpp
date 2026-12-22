@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Studio.h"
+#include "Cloud.h"
 #if JUCE_MAC || JUCE_IOS
 #include <CoreFoundation/CoreFoundation.h>
 #endif
@@ -47,6 +48,14 @@ Studio::Studio(File assets,File data):root(assets),home(data),library(assets,dat
     search.onTextChange=[this]{scroll=0;repaint();};
     search.onReturnKey=[this]{grabKeyboardFocus();};
     search.onEscapeKey=[this]{search.clear();grabKeyboardFocus();};
+    addChildComponent(cloudSearch);
+    cloudSearch.setTextToShowWhenEmpty("曲名、艺人、风格或编号"_u,sub);
+    cloudSearch.setInputRestrictions(96);
+    cloudSearch.setFont(Font(FontOptions(16.f)));
+    cloudSearch.setColour(TextEditor::backgroundColourId,white);
+    cloudSearch.setColour(TextEditor::textColourId,ink);
+    cloudSearch.onReturnKey=[this]{cloudFind();};
+    cloudSearch.onEscapeKey=[this]{cloudOpen(false);};
     initPads(1);custom=pads;
     loadState(JSON::parse(home.getChildFile("session.json")),true);
     auto openDevices=[weak=SafePointer<Studio>(this)]{
@@ -152,6 +161,7 @@ void Studio::scene(bool store,int i){
     else toast("此场景尚未保存"_u);
 }
 #include "SongView.inc"
+#include "CloudView.inc"
 void Studio::load(Item next,Item sound,int tempo,bool first){
     if(busy)return;
     if(next.id.isEmpty()||sound.id.isEmpty()){toast("缺少内置资源，请检查安装包"_u);return;}
@@ -285,6 +295,7 @@ void Studio::edit(R r,int idx,int field){
 }
 void Studio::switchTo(int i){
     clearFingers();if(i!=3)player.learn=-1;
+    if(online){++cloudSerial;cloudWait=false;online=false;cloudSearch.setVisible(false);}
     player.setSongPage(i==5);voiceTrack=-1;
     scrub=-1;scrubFinger=-1;
     if(i==5) refreshSongs();
@@ -309,6 +320,7 @@ void Studio::resized(){
     if(wide)oct=jmin(6,oct);
     portrait=bounds.getWidth()<595;shortView=!portrait && !wide;
     int gap=wide?26:12; bounds=bounds.reduced(gap,wide?12:5);
+    if(online)cloudLayout();
     if(licence)licence->setBounds(bounds.withTrimmedTop(wide?116:87));
     if(page==1){
         auto r=bounds.withTrimmedTop((wide?66:45)+(wide?64:48));
@@ -321,6 +333,7 @@ void Studio::resized(){
 void Studio::timerCallback(){
     auto next=player.get();
     auto previousSong=playback;
+    if(online && !cloudWait && cloudResize>0 && Time::getMillisecondCounterHiRes()>=cloudResize)cloudList(cloudPage);
     if(page==5)playback=player.songStatus();
     bool change=state.status.playing||next.status.playing||busy||next.status.sync_start!=state.status.sync_start
         ||state.loop.mode!=next.loop.mode || next.status.tempo!=state.status.tempo || next.status.melody_patch!=state.status.melody_patch
@@ -371,7 +384,7 @@ void Studio::paint(Graphics& g){
     if(page==2)drawMix(r);
     if(page==3)drawPorts(r);
     if(page==4)drawAbout(r);
-    if(page==5)drawSong(r);
+    if(page==5){if(online)drawCloud(r);else drawSong(r);}
     String msg=message;
    #if JUCE_IOS
     // A timer scheduled at construction may fire before the first UIKit frame.
@@ -863,7 +876,7 @@ void Studio::clearFingers(){
 }
 void Studio::mouseDown(const MouseEvent& e){
     if(!e.eventComponent)return;
-    if(search.hasKeyboardFocus(false))grabKeyboardFocus();
+    if(search.hasKeyboardFocus(false) || cloudSearch.hasKeyboardFocus(false))grabKeyboardFocus();
     int id=e.source.getIndex();
     if(int k=noteAt(e.getPosition());k>=0){
         fingers[id]=k;player.note(k,jlimit(60,122,64+60*(e.y-keyboard.getY())/jmax(1,keyboard.getHeight())));repaint();return;
@@ -915,7 +928,8 @@ void Studio::mouseWheelMove(const MouseEvent& e,const MouseWheelDetails& d){
     if(page==1&&viewport.contains(e.getPosition())){scroll=jlimit(0.f,scrollMax,scroll-d.deltaY*270);repaint();}
 }
 bool Studio::keyPressed(const KeyPress& e){
-    if(search.hasKeyboardFocus(false)||licence)return false;
+    if(search.hasKeyboardFocus(false)||cloudSearch.hasKeyboardFocus(false)||licence)return false;
+    if(online && e==KeyPress::escapeKey){cloudOpen(false);return true;}
     if(e==KeyPress::escapeKey && page==5 && voiceTrack>=0){voiceTrack=-1;repaint();return true;}
     if(e==KeyPress::escapeKey){player.panic();player.learn=-1;clearFingers();repaint();return true;}
     if(e.getModifiers().isCommandDown())return false;

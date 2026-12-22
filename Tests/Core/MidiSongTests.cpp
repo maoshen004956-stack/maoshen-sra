@@ -201,6 +201,11 @@ int main(int argc,char** argv) {
     assert(song.events[1].time==.5 && song.events[1].b==0);
     smf[12]=231;smf[13]=4;
     assert(read(smf)==Error::none && song.events[1].time==1);
+    auto padded=smf;
+    padded.insert(padded.end(),{13,10,0});
+    assert(read(padded)==Error::none);
+    padded.push_back(1);
+    assert(read(padded)==Error::malformed);
     smf[9]=2;assert(read(smf)==Error::unsupported);smf[9]=0;
     smf[25]=0;assert(read(smf)==Error::empty);
     smf[23]=0;assert(read(smf)==Error::malformed);

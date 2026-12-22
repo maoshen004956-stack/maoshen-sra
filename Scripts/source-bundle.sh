@@ -20,6 +20,8 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/$name/$(dirname "$dep")"
 cp "$pkg" "$work/$name/$dep"
 cp -R Art CMakeLists.txt Core Docs LICENSE README.md Resources Scripts Source Tests Tools Vendor "$work/$name/"
+mkdir "$work/$name/Online"
+cp Online/{README.md,compat.py,pack.py,verify.py,treecheck.py,smoke.py,service.py,probe.cpp,convert.cpp,maojam.service} "$work/$name/Online/"
 COPYFILE_DISABLE=1 tar -czf "$archive" --exclude='.DS_Store' --exclude='__pycache__' --exclude='*.pyc' -C "$work" "$name"
 tar -tzf "$archive" > "$work/files.txt"
 grep -Fx "$name/$dep" "$work/files.txt" >/dev/null

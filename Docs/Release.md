@@ -13,7 +13,7 @@
 ## 2　隐私、权限和商店资料
 
 - [ ] 将[隐私说明](Privacy.md)连同真实的发布主体、有效的支持联系方式，发布到公开可访问的 HTTPS 页面。在 App Store Connect 填写隐私政策和支持网址，应用内提供便捷的政策链接，核对 [Apple 审核指南 5.1.1](https://developer.apple.com/app-store/review/guidelines/#privacy)。
-- [ ] 按 [App Privacy 规则](https://developer.apple.com/app-store/app-privacy-details/)复核归档二进制、第三方依赖与运行时流量。本版不含登录、广告、遥测或应用自建上传服务。用户自行配置的 MIDI 目的端、系统备份及文件提供方应与客户端自身的数据处理区分。只有核验一致后才在商店填写“不收集数据”。
+- [ ] 按 [App Privacy 规则](https://developer.apple.com/app-store/app-privacy-details/)复核归档二进制、第三方依赖与运行时流量。核对可选在线曲库的授权凭据、检索内容、限流和反向代理日志，逐项复核收集、关联、用途和保存期限。用户自行配置的 MIDI 目的端、系统备份及文件提供方应与客户端自身的数据处理区分。发布前依据实际服务配置更新隐私清单和商店声明。
 - [ ] 从 Xcode Organizer 生成归档隐私报告。确认 iPhone 包根目录和 Mac 的 Contents/Resources 中实际包含 PrivacyInfo.xcprivacy。执行 `plutil -lint Resources/PrivacyInfo.xcprivacy` 只检查属性列表语法。对照 [Apple 允许的理由](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitypereasons)检查最终调用与下表一致。
 
 | API 类别 | 理由 | 代码对应的功能 |
