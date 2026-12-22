@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "Engine.h"
+#include "VoiceMap.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -18,10 +19,12 @@ struct MidiSong {
     struct Track {
         int source=0, channel=-1, patch=0;
         unsigned channels=0;
+        bool hasDrums=false,hasMelody=false;
+        bool drumsOnly() const { return hasDrums && !hasMelody; }
         std::string name, instrument;
     };
     std::vector<Track> parts;
-    bool splitChannels=false;
+    bool splitChannels=false, xg=false;
     std::vector<Event> events;
     struct Pulse { double time; bool accent; };
     struct Tempo { double time,bpm; };
@@ -99,6 +102,11 @@ struct MidiSong {
                     const int meta=s==0xff ? bytes[pos++] : -1;
                     std::uint32_t len=0;
                     if (!vlq(len) || len>end-pos) return Error::malformed;
+                    // Only recognise XG System On. Never forward SysEx.
+                    if(s==0xf0 && len==8 && bytes[pos]==0x43 && (bytes[pos+1]&0xf0)==0x10 &&
+                       bytes[pos+2]==0x4c && !bytes[pos+3] && !bytes[pos+4] &&
+                       bytes[pos+5]==0x7e && !bytes[pos+6] && bytes[pos+7]==0xf7)
+                        result.xg=true;
                     if (meta==0x51) {
                         if (len!=3 || !be(bytes+pos,3)) return Error::malformed;
                         raw.push_back({double(tick),0,int(be(bytes+pos,3)),0,track});
@@ -158,6 +166,7 @@ struct MidiSong {
             }
         }
         int programs[16]{};
+        voices::Bank pending[16]{}, active[16]{};
         std::stable_sort(raw.begin(),raw.end(),[](auto& a,auto& b){return a.time<b.time;});
         double seconds=0,previous=0;
         // Build the click grid off the audio thread. Carry fractions of a
@@ -199,10 +208,21 @@ struct MidiSong {
             event.time=seconds;
             const int ch=event.status&15;
             event.track=partFor[result.splitChannels?ch:event.track];
-            if((event.status&240)==0xc0)programs[ch]=event.a;
+            if((event.status&240)==0xb0)pending[ch].control(event.a,event.b);
+            if((event.status&240)==0xc0) {
+                active[ch]=pending[ch];
+                programs[ch]=event.a;
+            }
             if((event.status&240)==0x90 && event.b) {
                 auto& t=result.parts[event.track];
-                if(t.channel<0) { t.channel=ch;t.patch=programs[ch]; }
+                const bool drum=voices::drums(ch,active[ch].msb,true);
+                if(t.channel<0 || (!drum && !t.hasMelody)) {
+                    t.channel=ch;
+                    t.patch=drum?voices::kit(active[ch].msb,programs[ch]):
+                                 voices::melodic(active[ch],programs[ch],result.xg);
+                }
+                if(drum)t.hasDrums=true;
+                else t.hasMelody=true;
             }
             auto n=result.events.size();
             if(n>=2048 && seconds-result.events[n-2048].time<.01) return Error::limit;
@@ -249,7 +269,7 @@ public:
         setSpeed(bpm==0?1.:std::clamp(bpm,20.,300.)/song->bpmAt(state.position));
     }
     void rewind() {
-        synth->resetSong(); cursor=0;
+        synth->resetSong(song->xg); cursor=0;
         state.position=0; state.levels.fill(0);
         beatCursor=0;state.pulse=0;state.programs.fill(0);
         state.bpm=state.speed*song->bpmAt(0);
@@ -274,7 +294,9 @@ public:
             auto e=song->events[cursor++];
             int ch=e.status&15, kind=e.status&240;
             int key=e.track*128+e.a;
-            if(kind==0x90 && e.b) held[ch][key]=e.b;
+            if(kind==0x90 && e.b) {
+                if(!synth->songDrums(ch))held[ch][key]=e.b;
+            }
             else if(kind==0x80 || kind==0x90) {
                 auto it=held[ch].find(key);
                 if(it!=held[ch].end()) {
@@ -292,12 +314,12 @@ public:
                     }
                     if(e.a==120 || e.a==123) held[ch].clear();
                 }
-                if((e.status&240)==0xc0)state.programs[e.status&15]=e.a;
                 synth->songEvent(e.status,e.a,e.b,e.track);
+                if((e.status&240)==0xc0)state.programs[e.status&15]=synth->songProgram(e.status&15);
             }
         }
         for(int ch=0;ch<16;++ch) for(auto [key,vel]:held[ch]) {
-            if(ch==9)continue;
+            if(synth->songDrums(ch))continue;
             synth->songEvent(0x90|ch,key%128,std::abs(vel),key/128);
             if(vel<0) synth->songEvent(0x80|ch,key%128,0,key/128);
         }
@@ -317,8 +339,8 @@ public:
             }
             while(cursor<song->events.size() && song->events[cursor].time<=state.position+.5*step) {
                 const auto& e=song->events[cursor++];
-                if((e.status&240)==0xc0)state.programs[e.status&15]=e.a;
                 synth->songEvent(e.status,e.a,e.b,e.track);
+                if((e.status&240)==0xc0)state.programs[e.status&15]=synth->songProgram(e.status&15);
                 if((e.status&240)==0x90 && e.b) state.levels[e.track]=e.b/127.f;
             }
             double next=cursor<song->events.size()?song->events[cursor].time:state.duration;

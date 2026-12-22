@@ -19,7 +19,7 @@ if [[ ! -f "$juce/CMakeLists.txt" ]]; then
 fi
 export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-5}"
 version="$(sed -n 's/^project(MaoJam VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)"
-gen=(-S "$src" "-DJUCE_DIR=$juce" "-DMAOJAM_BUILD=${BUILD_NUMBER:-8}" "-DMAOJAM_ID=${BUNDLE_ID:-cn.lbiya.maojam}")
+gen=(-S "$src" "-DJUCE_DIR=$juce" "-DMAOJAM_BUILD=${BUILD_NUMBER:-12}" "-DMAOJAM_ID=${BUNDLE_ID:-cn.lbiya.maojam}")
 sra=""
 if [[ -f "$out/Private/SRA/catalog.json" && "${MAOJAM_BASE_ONLY:-0}" != 1 ]]; then
     sra="$out/Private/SRA"

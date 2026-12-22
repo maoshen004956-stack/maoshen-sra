@@ -12,6 +12,8 @@ elif test "${SANITIZE:-0}" = thread; then
     flags="-O1 -g -fsanitize=thread -fno-omit-frame-pointer"
 fi
 (cd "$out" && "${CC:-cc}" -std=gnu99 $flags -c "$root"/Vendor/libsracore/*.c)
+"${CC:-cc}" -std=gnu99 $flags Tests/Core/StyleOrder.c "$out"/*.o -lm -o "$out/order"
+"$out/order"
 "${CXX:-c++}" -std=c++17 -pthread $flags -ICore Core/Engine.cpp Tests/Core/EngineTests.cpp "$out"/*.o -o "$out/tests"
 "$out/tests" "${FONT:-Resources/Sounds/GeneralUser-GS.sf3}" Resources/Styles/*.mid
 "${CXX:-c++}" -std=c++17 -pthread $flags -ICore Core/Engine.cpp Tests/Core/MidiSongTests.cpp "$out"/*.o -o "$out/songs"

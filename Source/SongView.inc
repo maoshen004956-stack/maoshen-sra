@@ -45,7 +45,7 @@ void Studio::readTrackMix() {
         TrackRow row;
         auto title=midiText(t.name);
         auto instrument=midiText(t.instrument);
-        auto patch=t.channel==9?"鼓组"_u:program(t.patch);
+        auto patch=t.drumsOnly()?"鼓组"_u:program(t.patch);
         if(sequence->splitChannels) {
             // A format-0 track name is commonly the song title.
             row.title=patch;
@@ -64,7 +64,7 @@ void Studio::readTrackMix() {
             row.muted=bool(val["muted"]);
             if(val["instrument"].isInt()) {
                 int k=int(val["instrument"]);
-                if(k>=0 && k<=0x7fffff && (k/128==128)==(t.channels==(1u<<9)))
+                if(k>=0 && k<=0x7fffff && (k/128==128)==t.drumsOnly())
                     row.instrument=k;
             }
         }
@@ -275,14 +275,14 @@ String Studio::voiceLabel(int track) const {
 }
 void Studio::chooseInstrument(int track,int key) {
     if(!sequence || track<0 || track>=int(trackRows.size()))return;
-    if(key>=0 && (key/128==128)!=(sequence->parts[track].channels==(1u<<9)))return;
+    if(key>=0 && (key/128==128)!=sequence->parts[track].drumsOnly())return;
     if(!player.instrument(track,key)){toast("当前音色库中没有这个音色"_u);return;}
     trackRows[track].instrument=key;mixDirty=true;later();repaint();
 }
 void Studio::openInstruments(int track) {
     if(busy || !sequence || track<0 || track>=int(trackRows.size()))return;
     const auto& part=sequence->parts[track];
-    const bool drums=part.channels==(1u<<9);
+    const bool drums=part.drumsOnly();
     int target=trackRows[track].instrument;
     if(target<0)target=(drums?128*128:0)+(playback.position>0?playback.programs[part.channel]:part.patch);
     voiceGroup=-1;voicePage=0;
@@ -296,7 +296,7 @@ void Studio::openInstruments(int track) {
     if(voiceGroup<0){toast(drums?"当前音色库没有可选鼓组"_u:"当前音色库没有可选旋律音色"_u);return;}
     clearFingers();hits.clear();voiceTrack=track;
     if(trackRows[track].muted)toast("本轨已静音，取消静音后可听到新音色"_u);
-    else if(!drums && (part.channels&(1u<<9)))toast("只替换本轨旋律，保留第 10 通道的鼓组"_u);
+    else if(!drums && part.hasDrums)toast("只替换本轨旋律，保留鼓组"_u);
     repaint();
 }
 void Studio::drawInstruments(R area) {

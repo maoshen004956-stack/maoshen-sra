@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Engine.h"
+#include "DrumMap.h"
+#include "VoiceMap.h"
 #include "FontChecks.h"
 #include "Performance.h"
 #include "Space.h"
@@ -126,7 +128,31 @@ struct Engine::Impl {
     float voiceGain[maxVoices]{};
     float trackGain[Engine::maxSongTracks]{};
     int trackPreset[Engine::maxSongTracks]{};
-    void songNote(int track,int ch,int key,int velocity) {
+    int sourceKey[maxVoices]{};
+    int programs[16]{};
+    bool yamaha=false;
+    voices::Bank pending[16]{}, bank[16]{};
+    bool drums(int ch) const {return voices::drums(ch,bank[ch].msb,song);}
+    int localKey(int ch,int preset,int key,int velocity) const {
+        if(!drums(ch))return key;
+        const auto& patch=synth->presets[preset];
+        // Preserve native extensions on GM/GS kits. Explicit XG percussion
+        // layouts can have different meanings even for populated keys.
+        bool hit=false;
+        if(bank[ch].msb!=126 && (key<35 || key>81)) {
+            for(int i=0;i<patch.regionNum;++i) {
+                const auto& r=patch.regions[i];
+                if(key>=r.lokey && key<=r.hikey && velocity>=r.lovel && velocity<=r.hivel) {
+                    hit=true;break;
+                }
+            }
+        }
+        if(bank[ch].msb==0 && !yamaha && (hit || song))return key;
+        return voices::drumKey(bank[ch].msb,programs[ch],key,hit);
+    }
+    // Track -1 is the arranger. Several source hits can share one GM key.
+    // Release by the original note, even after a kit change.
+    void playNote(int track,int ch,int key,int velocity) {
         auto* f=synth.get();
         if(!f)return;
         // A repeated key only replaces its own track's note. Preserve notes
@@ -134,7 +160,7 @@ struct Engine::Impl {
         for(int i=0;i<f->voiceNum;++i) {
             auto& v=f->voices[i];
             if(owner[i]!=track || v.playingPreset<0 || v.playingChannel!=ch ||
-               v.playingKey!=key || v.heldSustain || v.ampenv.segment>=TSF_SEGMENT_RELEASE)continue;
+               sourceKey[i]!=key || v.heldSustain || v.ampenv.segment>=TSF_SEGMENT_RELEASE)continue;
             if(f->channels->channels[ch].sustain)v.heldSustain=1;
             else tsf_voice_end(f,&v);
         }
@@ -143,15 +169,18 @@ struct Engine::Impl {
         // Select a sample for this note only. Never replace the channel's
         // program: two tracks may even play the same key on the same channel.
         // MIDI pan, expression and pitch wheel still follow the source channel.
-        const int chosen=trackPreset[track];
-        if(chosen>=0 && (f->presets[chosen].bank==128)==(ch==9)) {
-            f->channels->activeChannel=ch;
-            tsf_note_on(f,chosen,key,velocity/127.f);
-        } else tsf_channel_note_on(f,ch,key,velocity/127.f);
+        const int chosen=track<0?-1:trackPreset[track];
+        const bool forced=chosen>=0 && (f->presets[chosen].bank==128)==drums(ch);
+        const int preset=forced?chosen:tsf_channel_get_preset_index(f,ch);
+        if(!forced && unavailable[ch])return;
+        const int local=localKey(ch,preset,key,velocity);
+        f->channels->activeChannel=ch;
+        tsf_note_on(f,preset,local,velocity/127.f);
         for(int i=0;i<f->voiceNum;++i) {
             const auto& v=f->voices[i];
             if(v.playingPreset>=0 && v.playIndex==index) {
-                owner[i]=track;voiceGain[i]=trackGain[track];
+                owner[i]=track;sourceKey[i]=key;
+                voiceGain[i]=track<0?1.f:trackGain[track];
             }
         }
     }
@@ -181,7 +210,6 @@ struct Engine::Impl {
             }
         }
     }
-    int programs[16]{};
     int mapped[128]{}; // 1-based output pitch per held melody key
 
 
@@ -225,38 +253,66 @@ struct Engine::Impl {
         float v=float(cc7[ch]*expression[ch])/(127.f*127.f);
         tsf_channel_set_volume(synth.get(),ch,v*v*(song?1.f:gain[part(ch)]));
     }
+    bool unavailable[16]{};
+    void applyProgram(int ch) {
+        auto* f=synth.get();
+        if(!f)return;
+        const int n=programs[ch];
+        auto find=[&](int b,int pc) {
+            const int i=tsf_get_presetindex(f,b,pc);
+            return i>=0 && f->presets[i].regionNum?i:-1;
+        };
+        int chosen=-1;
+        if(drums(ch)) {
+            chosen=find(128,voices::kit(bank[ch].msb,n));
+            if(chosen<0)chosen=find(128,0);
+        } else {
+            // Never confuse GS variation 8 with Yamaha MegaVoice 8,
+            // or melodic CC0=1/CC32=0 with the SoundFont percussion bank.
+            const int raw=bank[ch].number();
+            const int mapped=voices::melodic(bank[ch],n,yamaha,!song && ch==1);
+            if(raw!=128 && !(yamaha && (bank[ch].msb==8 || bank[ch].msb==11)))
+                chosen=find(raw,n);
+            if(chosen<0 && bank[ch].msb==121 && bank[ch].lsb>0)chosen=find(bank[ch].lsb,n);
+            if(chosen<0)chosen=find(0,mapped);
+            if(chosen<0)chosen=find(0,mapped&~7);
+            if(chosen<0)chosen=synth.get_deleter().bank->fallback;
+            if(f->presets[chosen].bank==128)chosen=-1;
+        }
+        unavailable[ch]=chosen<0;
+        if(chosen>=0)tsf_channel_set_presetindex(f,ch,chosen);
+    }
     void program(int ch,int n) {
         programs[ch]=n;
-        if (!synth) return;
-        if (!tsf_channel_set_presetnumber(synth.get(),ch,n,song?ch==9:part(ch)==1) ||
-            !synth->presets[tsf_channel_get_preset_index(synth.get(),ch)].regionNum)
-            tsf_channel_set_presetindex(synth.get(),ch,synth.get_deleter().bank->fallback);
+        bank[ch]=pending[ch];
+        applyProgram(ch);
     }
     void send(int status,int a=0,int b=0) {
         a&=127; b&=127;
         const int ch=status&15;
         // A repeated note replaces its predecessor in SRA. Send a matching
         // release to external gear, which may otherwise stack note-ons.
-        if (sink && (status&240)==0x90 && b && played[ch][a])
+        // The newly imported SFF sub-rhythm is local. A generic external
+        // GM device would play channel 9 as a pitched instrument.
+        const bool forward=sink && !(yamaha && !song && ch==8 && status<0xf0);
+        if (forward && (status&240)==0x90 && b && played[ch][a])
             sink(context,0x80|ch,a,0);
-        if (sink) sink(context,status,a,b);
+        if (forward) sink(context,status,a,b);
         auto* f=synth.get();
         switch(status&240) {
         case 0x90:
             if (b) {
-                if (f) {
-                    if (played[ch][a]) tsf_channel_note_off(f,ch,a);
-                    tsf_channel_note_on(f,ch,a,b/127.f);
-                }
+                playNote(-1,ch,a,b);
                 played[ch][a]=true;
                 break;
             }
             [[fallthrough]];
         case 0x80:
             played[ch][a]=false;
-            if(f) tsf_channel_note_off(f,ch,a);
+            playNote(-1,ch,a,0);
             break;
         case 0xb0:
+            if (a==0 || a==32) { pending[ch].control(a,b);break; }
             if (a==7 || a==11) {
                 (a==7?cc7[ch]:expression[ch])=b;
                 volume(ch);
@@ -348,7 +404,7 @@ bool Engine::loadFont(const void* bytes,std::size_t length,const std::string& as
     p->synth=std::move(next);
     if(p->song)std::fill_n(p->trackPreset,maxSongTracks,-1);
     for(int ch=0;ch<16;++ch) {
-        p->program(ch,p->programs[ch]);
+        p->applyProgram(ch);
         p->volume(ch);
     }
     return true;
@@ -362,6 +418,12 @@ bool Engine::loadStyle(const void* bytes,std::size_t length) {
     if (p->running) p->stop();
     if (p->snapshot().style_loaded) p->release(0);
     p->sra=std::move(candidate);
+    constexpr char casm[]="CASM";
+    p->yamaha=std::search(d,d+length,casm,casm+4)!=d+length;
+    for(int ch=0;ch<16;++ch) {
+        p->pending[ch]={};
+        p->program(ch,0);
+    }
     p->clock=0;
     p->hand={};
     p->recorder.reset();
@@ -412,7 +474,16 @@ void Engine::render(float* left,float* right,int frames) {
         if (right) right+=n;
     }
 }
-void Engine::resetSong() {
+bool Engine::songDrums(int ch) const {
+    return ch>=0 && ch<16 && p->drums(ch);
+}
+int Engine::songProgram(int ch) const {
+    if(ch<0 || ch>=16 || !p->synth || p->unavailable[ch])return 0;
+    return p->synth->presets[tsf_channel_get_preset_index(p->synth.get(),ch)].preset;
+}
+void Engine::resetSong(bool xg) {
+    p->yamaha=xg;
+    std::fill_n(p->pending,16,voices::Bank{});
     if(!p->song) {
         std::fill_n(p->trackGain,maxSongTracks,1.f);
         std::fill_n(p->trackPreset,maxSongTracks,-1);
@@ -469,7 +540,7 @@ void Engine::setTrackGain(int track,float gain) {
 void Engine::songEvent(int status,int a,int b,int track) {
     if(!p->song || status<0x80 || status>=0xf0)return;
     if(status<0xa0 && track>=0 && track<maxSongTracks)
-        p->songNote(track,status&15,a&127,status>=0x90?(b&127):0);
+        p->playNote(track,status&15,a&127,status>=0x90?(b&127):0);
     else p->send(status,a,b);
 }
 void Engine::command(int id) {

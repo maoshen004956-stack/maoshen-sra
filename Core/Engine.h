@@ -31,7 +31,9 @@ public:
     bool loadStyle(const void*, std::size_t);
     void prepare(double rate);
     void render(float* left, float* right, int frames);
-    void resetSong();
+    void resetSong(bool xg=false);
+    bool songDrums(int channel) const;
+    int songProgram(int channel) const;
     void setClickGain(float gain);
     void woodblock(bool accent);
     static constexpr int maxSongTracks=512;

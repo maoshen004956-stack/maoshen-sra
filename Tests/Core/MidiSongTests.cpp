@@ -191,6 +191,52 @@ static void checkClock(std::shared_ptr<const MidiSong> song) {
     assert(parsed.beats[3].accent && std::abs(parsed.beats[4].time-4.25)<1e-8);
     std::cout<<"Metronome: mute, tempo curve, meter, seek and repeat passed\n";
 }
+static void checkMaps(const char* path) {
+    auto data=file(path);
+    Engine e;
+    assert(e.loadFont(data.data(),data.size()));
+    auto play=[&](int ch,int msb,int lsb,int pc,int key,bool xg=false,int forced=-1) {
+        e.resetSong(xg);
+        assert(e.setInstrument(0,forced));
+        e.songEvent(0xb0|ch,0,msb);
+        e.songEvent(0xb0|ch,32,lsb);
+        e.songEvent(0xc0|ch,pc,0);
+        e.songEvent(0x90|ch,key,100);
+        std::vector<float> audio(4800);
+        e.render(audio.data(),nullptr,int(audio.size()));
+        assert(std::any_of(audio.begin(),audio.end(),[](float s){return std::abs(s)>.0001f;}));
+        return audio;
+    };
+    for(auto [pc,gm]:{std::pair{0,24},{1,25},{3,27},{6,26},{17,33},{18,34},{49,48},{82,66}}) {
+        int key=gm==33 || gm==34?41:60;
+        auto want=play(2,0,0,gm,key);
+        assert(play(2,8,0,pc,key,true)==want);
+    }
+    auto gm=play(2,0,0,17,60);
+    assert(play(2,8,0,17,60)==gm); // unmarked GS, not XG
+    assert(play(2,8,0,17,60,true,17)==gm);
+    assert(play(2,1,0,17,60)==gm); // bank 128 cannot turn into a drum track
+    auto hat=play(9,0,0,0,42);
+    assert(play(9,127,8,73,13)==hat);
+    auto kick=play(9,0,0,0,36);
+    assert(play(9,127,9,81,12)==kick);
+    assert(play(9,127,9,82,4)==kick);
+    auto electroHat=play(9,0,0,24,42);
+    assert(play(9,127,0,83,82)==electroHat);
+    auto brush=play(9,0,0,40,38);
+    assert(play(9,127,9,76,23)==brush);
+    auto bongo=play(9,0,0,0,60);
+    assert(play(8,126,8,45,36)==bongo);
+    assert(e.songDrums(8));
+    e.songEvent(0xb8,0,0);
+    assert(e.songDrums(8)); // only a program change commits the pending bank
+    e.songEvent(0xc8,33,0);
+    assert(!e.songDrums(8) && e.songProgram(8)==33);
+    e.resetSong();
+    assert(e.songDrums(9) && !e.songDrums(8));
+    std::cout<<"Mapped samples match GM references: "<<path<<"\n";
+}
+
 int main(int argc,char** argv) {
     assert(argc>=3);
     MidiSong song;
@@ -214,6 +260,15 @@ int main(int argc,char** argv) {
                  0,195,24,0,147,60,80,0,153,36,90,0,255,47,0};
     assert(read(multi)==Error::none && song.parts.size()==2 && song.splitChannels);
     assert(song.parts[0].patch==24 && song.parts[0].channel==3 && song.parts[1].channel==9);
+    Bytes xg={'M','T','h','d',0,0,0,6,0,0,0,1,0,100,'M','T','r','k',0,0,0,0,
+              0,0xf0,8,0x43,0x10,0x4c,0,0,0x7e,0,0xf7,
+              0,0xb1,0,8,0,0xb1,32,2,0,0xc1,17,0,0x91,41,90,
+              0,0xb8,0,126,0,0xc8,45,0,0x98,36,100,0,255,47,0};
+    xg[21]=static_cast<unsigned char>(xg.size()-22);
+    assert(read(xg)==Error::none && song.xg && song.parts.size()==2);
+    assert(song.parts[0].patch==33 && !song.parts[0].drumsOnly());
+    assert(song.parts[1].drumsOnly() && song.parts[1].channel==8);
+    for(int n=2;n<argc;++n)checkMaps(argv[n]);
     checkMixer(argv[2]);
     for(int n=2;n<argc;++n)checkVoices(argv[n]);
     auto demo=file(argv[1]);

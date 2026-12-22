@@ -44,6 +44,14 @@ Mac 用空格启停，Esc 急停，和弦垫左上角显示快捷键。iPhone �
 
 在下方「音色库」切换 GeneralUser GS、FluidR3 GM 或已导入的音源，切换时保留进度和播放状态。拖动进度条定位，点「循环」反复练习。下次从「我的歌曲」打开已保存的副本。[查看歌曲页竖屏布局](Docs/Images/Song-iPhone.png)
 
+## 自动匹配乐器和鼓组
+
+载入 Genos 伴奏后，MaoJam 会按选库指令和音色编号，把吉他、贝斯、弦乐、铜管、人声等声部匹配到当前 SoundFont。主鼓和副打击乐共用「混音 → 鼓组」音量。副打击乐在本机播放，避免外接 GM 设备把第 9 通道当作旋律弹出。原风格文件不变。
+
+「歌曲」里的普通 GM/GS 文件保留原有音色选择。包含 XG System On 的文件会启用雅马哈旋律音色映射，明确选用 XG 打击乐库的其他通道也能识别为鼓组。手动选音色优先，点「跟随原曲」可恢复自动选择。部分扩展奏法使用相近的 GM 采样，无法还原原琴专属的循环和效果。
+
+映射参考 [Yamaha Genos Data List](https://data.yamaha.com/files/download/other_assets/3/1131013/genos_en_dl_f0.pdf) 和 [Genos2 Data List](https://www.scribd.com/document/909748949/Genos2-Data-List-en-C0) 的 Voice List、MegaVoice Map 与 Drum/SFX Kit List。手册中的音色编号从 1 开始，代码使用从 0 开始的 MIDI 编号。
+
 ## 选择曲库
 
 | 本地构建 | 伴奏风格 | 音源 |

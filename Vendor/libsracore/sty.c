@@ -111,25 +111,8 @@
    switches above. */
 #define CONVERT_MANUAL_CHANNEL_EVENTS 0
 
-/* Switch, sty2mid-ONLY - no stl.c
-   counterpart, since .STL has no Sub Rhythm concept at all: whether
-   "Sub Rhythm" (canonical channel 8, 0-based = channel 9 1-based -
-   "Secondary percussion instruments" per the spec's own Table; checked
-   on the CANONICAL channel, same reasoning as
-   CONVERT_MANUAL_CHANNEL_EVENTS above) events get copied into --sra 1
-   output. Defaults to 0 (false): dropped, not copied - plain GM synths
-   have no special percussion-kit mapping on channel 9 (only channel 10
-   is guaranteed one), so Sub Rhythm note data - almost certainly
-   authored assuming a second drum-kit-mapped channel, same as the
-   primary Rhythm channel (10) - plays back as ordinary pitched notes on
-   whatever Program Change happens to be set, producing the "wrong"/
-   odd-sounding result. Scoped to --sra 1 only (per
-   explicit user request) via an explicit parameter threaded through
-   copy_range()/sra1_compute_bar_cells(), NOT copy_range()'s own
-   unconditional macro check the way CONVERT_MANUAL_CHANNEL_EVENTS
-   works - sty_to_smf()/sty_to_smf_sra() (native/stage 0) keep Sub
-   Rhythm content regardless of this macro's value. */
-#define CONVERT_SUB_RHYTHM_EVENTS 0
+/* MaoJam maps both SRA rhythm parts to percussion in its local synth. */
+#define CONVERT_SUB_RHYTHM_EVENTS 1
 
 /* Switch, sty2mid-ONLY - no stl.c counterpart (.STL has no
    notion of a per-section Set Tempo event at all, only the file-global

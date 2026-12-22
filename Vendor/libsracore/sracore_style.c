@@ -383,35 +383,31 @@ void sra_save_session_note(SraCore *sra, int k, int s, int st) {
 /* ------------------------------------------------------------------ */
 
 void sra_move_com(SraCore *sra, long a, long b) {
-    long i, j, start, end, n, last;
-    SRABYTE data[MAXQUEUE];
     SRABYTE *buf = sra->style_buf;
-
-    /* b indexes the last byte of the delta time closing this slice.  A
-       delta above 127 takes two bytes and its first one has bit 7 set,
-       so neither b nor b-1 can begin an event: scanning them would read
-       a delta as a status byte and walk off the end of the buffer. */
-    last = b - 2;
-
-    for (i = a + 2; i <= last; i++) {
+    long front = a + 1;
+    /* Stable partition. Prepending each message used to reverse CC0,
+       CC32 and Program Change on the first beat. Keep each running-status
+       group together and leave the closing delta (one or two bytes) in place. */
+    for (long i = front; i <= b - 2; ) {
         SRABYTE type = buf[i] & 0xf0;
-        if (type == 0xb0 || type == 0xc0) {
-            n = (type == 0xb0) ? 3 : 2;
-            start = i;
-            i++;
-            while (1) {
-                i += n;
-                if (i > b || buf[i - 1] != 0x00 || buf[i] >= 0x80) break;
-            }
-            end = i = i - 2;
-            if (end - start >= (long)sizeof data) break;
-            for (j = start; j <= end; j++) data[j - start] = buf[j];
-            for (j = start - 2; j >= a + 1; j--)
-                buf[j + (end - start + 2)] = buf[j];
-            for (j = start; j <= end; j++)
-                buf[j - start + a + 1] = data[j - start];
-            buf[end - start + a + 2] = 0x00;
+        long start = i++;
+        if (type != 0xb0 && type != 0xc0) continue;
+        long width = type == 0xb0 ? 3 : 2;
+        do {
+            i += width;
+        } while (i <= b && buf[i-1] == 0 && buf[i] < 0x80);
+        long end = i - 1; /* exclusive, omits the trailing delta */
+        if (end > b) return;
+        if (start != front) {
+            SRABYTE data[MAXQUEUE];
+            long count = end - start;
+            if (count > (long)sizeof data) return;
+            memcpy(data, buf + start, count);
+            memmove(buf + front + count + 1, buf + front, start - front - 1);
+            memcpy(buf + front, data, count);
+            buf[front + count] = 0;
         }
+        front += end - start + 1;
     }
 }
 
