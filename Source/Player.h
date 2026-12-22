@@ -12,6 +12,7 @@ struct Binding {
     bool matches(int s,int n) const {return (s&240)==kind && n==number && (channel==-1 || channel==(s&15));}
 };
 struct Settings {
+    int studioMask=studioParts::all, songMask=studioParts::all;
     int split=72, patch=0;
     float level[5]={0.78f,0.86f,0.88f,0.83f,0.94f},verb=.15f,chorus=.07f;
     std::array<Binding,12> map;

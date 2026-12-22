@@ -71,6 +71,10 @@ Studio::Studio(File assets,File data):root(assets),home(data),library(assets,dat
    #else
     openDevices();
    #endif
+   #if JUCE_MAC
+    if(JUCEApplication::getCommandLineParameterArray().contains("--mix"))page=2;
+    if(JUCEApplication::getCommandLineParameterArray().contains("--songs"))switchTo(5);
+   #endif
     setSize(1110,740);startTimerHz(24);
 }
 Studio::~Studio(){stopTimer();connection.reset();save();pool.removeAllJobs(true,-1);}
@@ -109,6 +113,8 @@ void Studio::confirm(String title,String detail,Fn fn){
 var Studio::current(){
     auto* o=new DynamicObject;var v(o);auto& s=player.settings;
     auto put=[&](Identifier k,var x){o->setProperty(k,x);};
+    put("studioParts",int(studioParts::count));put("songMask",s.songMask);
+    put("studioMask",s.studioMask);put("studio",s.studioMask!=0);
     put("songBank",songBank.id);put("version",1);put("style",style.id);put("font",font.id);put("bpm",bpm);put("key",key);put("bank",bank);put("pad",which);
     put("numbers",numbers);put("oct",oct);put("bars",bars);put("patch",s.patch);put("split",s.split);
     put("reverb",s.verb);put("chorus",s.chorus);put("input",s.input);put("output",s.output);put("control",s.control);
@@ -136,6 +142,15 @@ void Studio::loadState(var v,bool first){
     }
     if(v.isObject() && int(v["version"])==1){
         key=jlimit(0,11,int(v["key"]));which=jlimit(0,19,int(v["pad"]));oct=jlimit(1,7,int(v["oct"]));
+        // Older sessions/scenes stored one global switch.
+        int oldMask=bool(v.getProperty("studio",true))?15:0;
+        s.studioMask=jlimit(0,studioParts::all,int(v.getProperty("studioMask",oldMask)));
+        // The previous electric guitar switch covered clean and jazz.
+        if(!v.hasProperty("studioParts")){
+            if(s.studioMask==15)s.studioMask=studioParts::all;
+            else if(s.studioMask&(1<<studioParts::guitar))s.studioMask|=1<<studioParts::jazz;
+        }
+        if(first)s.songMask=jlimit(0,studioParts::all,int(v.getProperty("songMask",studioParts::all)));
         s.patch=jlimit(0,127,int(v["patch"]));s.split=jlimit(0,108,int(v["split"]));bars=jlimit(-1,64,int(v["bars"]));if(!bars)bars=4;
         numbers=bool(v["numbers"]);s.verb=jlimit(0.f,1.f,float(v["reverb"]));s.chorus=jlimit(0.f,1.f,float(v["chorus"]));
         if(v["levels"].size()==5)for(int i=0;i<5;i++)s.level[i]=jlimit(0.f,1.f,float(v["levels"][i]));
@@ -168,12 +183,14 @@ void Studio::load(Item next,Item sound,int tempo,bool first){
     busy=true;batchSize=0;
     auto weak=SafePointer<Studio>(this);
     auto prepared=std::make_shared<std::unique_ptr<Engine>>(std::make_unique<Engine>());
-    pool.addJob([weak,prepared,next,sound,tempo,first]{
+    const auto pro=root.getChildFile("Pro");
+    pool.addJob([weak,prepared,next,sound,tempo,first,pro]{
         MemoryBlock bytes;
         bool ok=loadVoice(**prepared,sound);
         ok=ok && next.file.getSize()<=8*1024*1024 && next.file.loadFileAsData(bytes)
             && (*prepared)->loadStyle(bytes.getData(),bytes.getSize());
-        MessageManager::callAsync([weak,prepared,ok,next,sound,tempo,first]{
+        bool ready=ok && pro.isDirectory() && (*prepared)->loadStudio(pro.getFullPathName().toStdString());
+        MessageManager::callAsync([weak,prepared,ok,next,sound,tempo,first,ready]{
             if(!weak)return;
             auto& s=*weak.getComponent();s.busy=false;
             if(!ok){
@@ -181,6 +198,7 @@ void Studio::load(Item next,Item sound,int tempo,bool first){
                 else s.toast("载入失败，请检查伴奏和音源文件"_u,5000);
                 return;
             }
+            s.studioReady=ready;
             s.clearFingers();s.style=next;s.font=sound;s.bpm=tempo>=20&&tempo<=250?tempo:next.bpm;
             s.player.install(std::move(*prepared),s.bpm);s.main=0;s.state=s.player.get();s.trigger(s.which);
             if(!first)s.toast("已载入  "_u+next.name+"   ·   "_u+sound.name);
@@ -296,7 +314,7 @@ void Studio::edit(R r,int idx,int field){
 void Studio::switchTo(int i){
     clearFingers();if(i!=3)player.learn=-1;
     if(online){++cloudSerial;cloudWait=false;online=false;cloudSearch.setVisible(false);}
-    player.setSongPage(i==5);voiceTrack=-1;
+    player.setSongPage(i==5);voiceTrack=-1;songSounds=false;
     scrub=-1;scrubFinger=-1;
     if(i==5) refreshSongs();
     page=i;scroll=0;licence.reset();search.setVisible(i==1);
@@ -308,7 +326,10 @@ void Studio::credentials(int i){
     licence=std::make_unique<TextEditor>();
     addAndMakeVisible(*licence);licence->setMultiLine(true,true);licence->setReadOnly(true);
     licence->setColour(TextEditor::textColourId,ink);licence->setColour(TextEditor::backgroundColourId,white);
-    licence->setText(path.loadFileAsString());licence->setCaretPosition(0);resized();
+    String content=path.loadFileAsString();
+    if(i==0)for(auto file:{"Attribution.txt","Guitars.txt"})
+        content+="\n\n"+root.getChildFile("Pro/Credits").getChildFile(file).loadFileAsString();
+    licence->setText(content);licence->setCaretPosition(0);resized();
 }
 void Studio::resized(){
     bounds=getLocalBounds();
@@ -619,9 +640,11 @@ void Studio::drawKeyboard(R r){
     label(t.removeFromLeft(wide?52:37),"C"+String(oct),15,ink,true,mid);
     btn(t.removeFromLeft(octW),"+",[this]{clearFingers();oct=jmin(wide?6:7,oct+1);later();},4,18);
     t.removeFromLeft(7);
+    label(t.removeFromLeft(portrait?38:76),portrait?"主奏"_u:"主奏音色"_u,wide?16:14,sub,true);
     auto patch=t.removeFromLeft(jmin(202,t.getWidth()));
-    menuBtn(patch,program(player.settings.patch),[this,patch]{
-        StringArray opts;for(int i=0;i<128;i++)opts.add(String(i+1)+"   "+program(i));
+    menuBtn(patch,gmTitle(player.settings.patch),[this,patch]{
+        StringArray opts;
+        for(int i=0;i<128;i++)opts.add(String(i+1)+"   "+gmTitle(i)+"  ·  "_u+program(i));
         showMenu(patch,opts,player.settings.patch,[this](int p){player.settings.patch=p;player.apply();later();});
     });
     if(wide){
@@ -770,13 +793,75 @@ void Studio::level(R r,int part,String name,bool compact){
     int rad=compact?8:10;canvas->setColour(ink);canvas->fillEllipse(float(track.getX()+w-rad),float(track.getCentreY()-rad),rad*2.f,rad*2.f);
     tap(r,[]{},[update,track](float x){update(jlimit(0.f,1.f,(x-track.getX())/track.getWidth()));});
 }
+void Studio::setStudioMask(int mask,bool song){
+    if(!(song && sequence?songStudioReady:studioReady))return;
+    (song?player.settings.songMask:player.settings.studioMask)=mask&studioParts::all;
+    player.apply();later();repaint();
+}
+void Studio::drawSoundSettings(R r,bool song){
+    box(r,white,15);
+    const bool two=r.getWidth()>=560;
+    const bool tight=r.getHeight()<460;
+    const bool horizontal=two && r.getHeight()<340;
+    r.reduce(wide?19:12,tight?7:15);
+    auto top=r.removeFromTop(tight?39:46);
+    auto base=horizontal?top.removeFromLeft(top.getWidth()/2-12):top;
+    label(base.removeFromLeft(wide?104:86),"基础音色库"_u,wide?17:15,ink,true);
+    const auto& bank=song&&songBank.font?songBank:font;
+    menuBtn(base,bank.name,[this,base,song]{chooseBank(base,!song);},4);
+    if(!(song && sequence?songStudioReady:studioReady)){
+        label(r,"当前使用基础音色库"_u,16,sub,false,mid);
+        return;
+    }
+    const int mask=song?player.settings.songMask:player.settings.studioMask;
+    if(!horizontal)r.removeFromTop(tight?3:11);
+    auto tools=horizontal?top.withTrimmedLeft(24):r.removeFromTop(tight?36:43);
+    auto actions=tools.removeFromRight(wide?128:108).reduced(0,2);
+    label(tools,"专业音源"_u,wide?17:15,ink,true);
+    btn(cell(actions,0,2,4),"全开"_u,[this,song]{setStudioMask(studioParts::all,song);},mask==studioParts::all?1:4,14);
+    btn(cell(actions,1,2,4),"全关"_u,[this,song]{setStudioMask(0,song);},!mask?1:4,14);
+    if(r.getHeight()>(two?208:293))
+        label(r.removeFromTop(tight?22:29),song?"只影响歌曲播放，关闭后使用基础库"_u:"仅替换匹配的伴奏音色，其余使用基础库"_u,wide?14:13,sub);
+    r.removeFromTop(tight?3:6);
+    static const StringArray parts={"鼓组"_u,"钢琴"_u,"清音电吉他"_u,"指弹贝斯"_u,
+        "爵士吉他"_u,"尼龙弦吉他"_u,"过载吉他"_u,"失真吉他"_u};
+    static const StringArray models={"MuldjordKit","Yamaha C5","Fender Clean","Yamaha RBX",
+        "Fender Jazz","Spanish Classical","FSBS Drive","FSBS Distortion"};
+    constexpr int order[]={0,1,3,5,4,2,6,7};
+    for(int n=0;n<studioParts::count;++n){
+        int i=order[n],bit=1<<i;
+        bool on=(mask&bit)!=0;
+        auto area=two?row(cell(r,n/4,2,28),n%4,4,0):row(r,n,8,0);
+        line(area.withHeight(1),ghost);
+        if(isHot(area))box(area.reduced(0,2),paper,7);
+        tap(area,[this,bit,song]{setStudioMask((song?player.settings.songMask:player.settings.studioMask)^bit,song);});
+        auto text=area.reduced(2,0);
+        int h=jlimit(16,26,area.getHeight()-6);
+        auto sw=text.removeFromRight(44).withSizeKeepingCentre(h+18,h);
+        box(sw,on?ink:Colour(0xffc4ccc4),h*.5f);
+        canvas->setColour(on?mint:white);
+        canvas->fillEllipse(float(sw.getX()+(on?21:3)),float(sw.getY()+3),float(h-6),float(h-6));
+        text.removeFromRight(9);
+        label(text.removeFromLeft(wide?96:85),parts[i],wide?17:15,ink,true);
+        label(text,on?models[i]:"基础库"_u,wide?15:14,on?ink:sub,false,end);
+    }
+}
 void Studio::drawMix(R r){
     auto t=r.removeFromTop(wide?62:45);
-    label(t.removeFromLeft(portrait?72:135),"混音台"_u,wide?23:18,ink,true);
-    auto tone=t.removeFromRight(wide?290:portrait?138:165).reduced(0,wide?11:4);
-    menuBtn(tone,font.name,[this]{showLibrary(true);});
-    t.removeFromRight(8);
-    btn(t.removeFromRight(wide?120:66).reduced(0,wide?11:4),state.status.playing?"停止"_u:"播放"_u,[this]{togglePlay();},2);
+    auto play=t.removeFromRight(wide?112:66).reduced(0,wide?11:4);
+    btn(play,state.status.playing?"停止"_u:"播放"_u,[this]{togglePlay();},2);
+    const int panelWidth=jlimit(342,470,r.getWidth()*39/100);
+    if(wide){
+        label(t.removeFromLeft(panelWidth),"音源设置"_u,21,ink,true);
+        t.removeFromLeft(16);
+        label(t.removeFromLeft(132),"音量与效果"_u,21,ink,true);
+        label(t.withTrimmedRight(14),style.name,15,sub,true,end);
+    }else{
+        auto tabs=t.removeFromLeft(jmin(240,t.getWidth()-6)).reduced(0,4);
+        btn(cell(tabs,0,2,4),"音源设置"_u,[this]{mixSounds=true;},mixSounds?1:4,15);
+        btn(cell(tabs,1,2,4),"音量与效果"_u,[this]{mixSounds=false;},mixSounds?4:1,15);
+        if(mixSounds && shortView){drawSoundSettings(r);return;}
+    }
     auto footer=r.removeFromBottom(shortView?39:wide?128:118);
     if(!shortView){
         auto sceneHead=footer.removeFromTop(36);
@@ -793,7 +878,10 @@ void Studio::drawMix(R r){
         }
     }
     r.removeFromBottom(8);
-    box(r,white,15);r.reduce(wide?25:12,shortView?0:8);
+    if(wide){
+        drawSoundSettings(r.removeFromLeft(panelWidth));r.removeFromLeft(16);
+    }else if(mixSounds){drawSoundSettings(r);return;}
+    box(r,white,15);r.reduce(wide?21:12,shortView?0:8);
     for(int i=0;i<7;i++){
         auto a=shortView?row(cell(r,i/4,2,22),i%4,4,1):row(r,i,7,2);
         level(a,i,StringArray{"总音量"_u,"鼓组"_u,"贝斯"_u,"伴奏"_u,"主奏"_u,"混响"_u,"合唱"_u}[i],shortView);
@@ -930,6 +1018,7 @@ void Studio::mouseWheelMove(const MouseEvent& e,const MouseWheelDetails& d){
 bool Studio::keyPressed(const KeyPress& e){
     if(search.hasKeyboardFocus(false)||cloudSearch.hasKeyboardFocus(false)||licence)return false;
     if(online && e==KeyPress::escapeKey){cloudOpen(false);return true;}
+    if(e==KeyPress::escapeKey && page==5 && songSounds){songSounds=false;hits.clear();repaint();return true;}
     if(e==KeyPress::escapeKey && page==5 && voiceTrack>=0){voiceTrack=-1;repaint();return true;}
     if(e==KeyPress::escapeKey){player.panic();player.learn=-1;clearFingers();repaint();return true;}
     if(e.getModifiers().isCommandDown())return false;

@@ -2,7 +2,7 @@
 
 MaoJam 是一款为 **Mac 和 iPhone** 设计的自动伴奏与 MIDI 播放软件。点和弦垫或接入 MIDI 键盘，鼓、贝斯和伴奏会跟随和弦演奏。可以循环练一段即兴，也可以从前奏、主段、加花一直排练到尾奏。演奏时无需登录或联网。
 
-[演奏手册](Docs/Guide.md) · [完整曲库与真机续签](Docs/Full.md) · [风格清单](Tools/Styles/README.md) · [隐私说明](Docs/Privacy.md) · [发布检查](Docs/Release.md)
+[演奏手册](Docs/Guide.md) · [专业音源试听与构建](Docs/Studio.md) · [完整曲库与真机续签](Docs/Full.md) · [风格清单](Tools/Styles/README.md) · [隐私说明](Docs/Privacy.md) · [发布检查](Docs/Release.md)
 
 <p>
   <img src="Docs/Images/Mac.png" alt="Mac 演奏台，包含和弦垫、循环控制和独奏键盘" width="72%">
@@ -20,6 +20,8 @@ Mac 用空格启停，Esc 急停，和弦垫左上角显示快捷键。iPhone �
 
 [查看 iPhone 横屏](Docs/Images/iPhone-Landscape.png) · [素材库](Docs/Images/Library.png) · [混音台](Docs/Images/Mixer.png)
 
+在「混音 → 音源设置」选择基础音色库。安装专业包后，可单独开关鼓组、钢琴、指弹贝斯和五种吉他，也可以全开或全关。试听四件乐器可选 **Copper Blues** 风格的 **Main B** 段落。
+
 ## 浏览与缓存在线歌曲
 
 打开「歌曲 → 在线曲库」即可逐层查看 01 流行歌曲（4,418 首）、02 古典与器乐（3,626 首）和 05 鼓组与节奏（76,194 份）。点目录进入，点「上一级」返回，点当前目录名可直接跳回某一层。每个目录右侧的数字包含它的所有下级曲目。
@@ -33,6 +35,8 @@ Mac 用空格启停，Esc 急停，和弦垫左上角显示快捷键。iPhone �
 首次使用在线功能需要独立的设备授权。出现提示时点「导入设备授权」，选择为本机签发的 .key 文件。授权和在线歌曲不包含在安装包或源码中。参阅[曲库部署、更新与访问限制](Online/README.md)。
 
 ## 播放 MIDI 歌曲
+
+点「试听爵士吉他」播放内置 Jazz Café。已经载入其他歌曲时可从「我的歌曲」选择这首示例。播放时点「音源设置」可独立开关八种专业音色，与自动伴奏的选择分开保存。参见[歌曲音源设置和吉他映射](Docs/Studio.md)。
 
 打开「歌曲 → 导入 MIDI」，选择一首 `.mid` 或 `.midi`，导入后自动播放。Mac 也可以将文件拖到「歌曲」页。可用[示例曲 MaoJam-Demo.mid](Tests/Fixtures/MaoJam-Demo.mid) 试听四个声部和中途变速。
 
@@ -53,7 +57,7 @@ Mac 用空格启停，Esc 急停，和弦垫左上角显示快捷键。iPhone �
 
 从 Git 新检出后默认构建基础版。完整曲库使用本机的 SRA-Web 素材，生成后可独立运行。原库的 973 个文件、安装包和开发签名资料均不进入 Git。
 
-两版都可以从「素材库」导入自己的 SF2、SF3 和兼容的伴奏风格。Mac 支持拖入文件或递归导入文件夹，iPhone 可从「文件」多选。重新导入同类同名素材会保留上一版，选中条目后可回滚。普通 MIDI 歌曲请使用「歌曲」页播放。支持格式、大小限制和 MIDI 分区设置见[演奏手册](Docs/Guide.md)。
+两版都可以从「素材库」导入自己的 SF2、SF3 和兼容的伴奏风格。Mac 支持拖入文件或递归导入文件夹，iPhone 可从「文件」多选。重新导入同类同名素材会保留上一版，选中条目后可回滚。普通 MIDI 歌曲请使用「歌曲」页播放。支持格式、大小限制和 MIDI 分区设置见[演奏手册](Docs/Guide.md) · [专业音源试听与构建](Docs/Studio.md)。
 
 ## 从源码运行
 
@@ -110,7 +114,7 @@ xcrun devicectl list devices
 | `./Scripts/build.sh qa` | 使用隔离数据运行 Mac 演奏与截图检查，之后重新执行 `mac` 恢复常规构建 |
 | `./Scripts/source-bundle.sh` | 使用已校验的 JUCE 缓存打包源码、两套音源、10 套原创风格和文档，选配曲库另备 |
 
-构建脚本默认使用 `cn.lbiya.maojam` 和构建号 `8`，可用 `BUNDLE_ID`、`BUILD_NUMBER` 调整。用 `MAOJAM_OUT` 指定绝对输出路径时，请在构建和生成曲库索引时使用同一路径。`JUCE_DIR` 可指向已解压的 JUCE 9.0.7 源码。
+构建脚本默认使用 `cn.lbiya.maojam` 和构建号 `11`，可用 `BUNDLE_ID`、`BUILD_NUMBER` 调整。用 `MAOJAM_OUT` 指定绝对输出路径时，请在构建和生成曲库索引时使用同一路径。`JUCE_DIR` 可指向已解压的 JUCE 9.0.7 源码。
 
 ## 回归测试
 

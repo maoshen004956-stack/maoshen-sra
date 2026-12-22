@@ -19,13 +19,15 @@ if [[ ! -f "$juce/CMakeLists.txt" ]]; then
 fi
 export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-5}"
 version="$(sed -n 's/^project(MaoJam VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)"
-gen=(-S "$src" "-DJUCE_DIR=$juce" "-DMAOJAM_BUILD=${BUILD_NUMBER:-8}" "-DMAOJAM_ID=${BUNDLE_ID:-cn.lbiya.maojam}")
+gen=(-S "$src" "-DJUCE_DIR=$juce" "-DMAOJAM_BUILD=${BUILD_NUMBER:-11}" "-DMAOJAM_ID=${BUNDLE_ID:-cn.lbiya.maojam}")
 sra=""
 if [[ -f "$out/Private/SRA/catalog.json" && "${MAOJAM_BASE_ONLY:-0}" != 1 ]]; then
     sra="$out/Private/SRA"
     version="$version-Full"
 fi
-gen+=("-DMAOJAM_SRA_DIR=$sra")
+studio="$out/Private"
+if [[ "${1:-mac}" == sim ]]; then studio=""; fi
+gen+=("-DMAOJAM_SRA_DIR=$sra" "-DMAOJAM_STUDIO_DIR=$studio")
 case "${1:-mac}" in
  mac|qa)
     qa=OFF

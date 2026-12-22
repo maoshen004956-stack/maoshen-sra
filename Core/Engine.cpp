@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Engine.h"
+#include "DrumMap.h"
+#include "StudioRack.h"
 #include "FontChecks.h"
 #include "Performance.h"
 #include "Space.h"
@@ -7,6 +9,10 @@
 #include <map>
 #include <vector>
 
+#ifdef MAOJAM_SFIZZ
+// sfizz already links the stb_vorbis implementation. Share its pull API.
+#define STB_VORBIS_HEADER_ONLY
+#endif
 #define STB_VORBIS_NO_STDIO
 #define STB_VORBIS_NO_PUSHDATA_API
 #define STB_VORBIS_MAX_CHANNELS 2
@@ -129,6 +135,7 @@ struct Engine::Impl {
     void songNote(int track,int ch,int key,int velocity) {
         auto* f=synth.get();
         if(!f)return;
+        studio.songOff(track,ch,key);
         // A repeated key only replaces its own track's note. Preserve notes
         // of the same pitch on the same channel in other tracks.
         for(int i=0;i<f->voiceNum;++i) {
@@ -144,7 +151,11 @@ struct Engine::Impl {
         // program: two tracks may even play the same key on the same channel.
         // MIDI pan, expression and pitch wheel still follow the source channel.
         const int chosen=trackPreset[track];
-        if(chosen>=0 && (f->presets[chosen].bank==128)==(ch==9)) {
+        const bool forced=chosen>=0 && (f->presets[chosen].bank==128)==(ch==9);
+        const int pg=forced?f->presets[chosen].preset:programs[ch];
+        const int msb=forced?f->presets[chosen].bank:(ch==9?128:bank[ch]);
+        if(studio.start(ch,msb,pg,key,velocity,pan[ch],wheel[ch],pedal[ch],track))return;
+        if(forced) {
             f->channels->activeChannel=ch;
             tsf_note_on(f,chosen,key,velocity/127.f);
         } else tsf_channel_note_on(f,ch,key,velocity/127.f);
@@ -181,7 +192,28 @@ struct Engine::Impl {
             }
         }
     }
-    int programs[16]{};
+    StudioRack studio;
+    int programs[16]{}, bank[16]{}, pendingBank[16]{}, pan[16]{}, wheel[16]{}, pedal[16]{};
+    int routes[16][128]{}; // 0..127 = TSF key, higher = sfizz slot and key
+    float levels[16]{};
+
+    void noteOff(int ch,int key) {
+        if(!played[ch][key])return;
+        played[ch][key]=false;
+        const int route=routes[ch][key];
+        if(route>=128)studio.end(route);
+        else if(synth)tsf_channel_note_off(synth.get(),ch,route);
+    }
+    int localKey(int ch,int note,int velocity) const {
+        if(song || !synth || part(ch)!=1 || (note>=35 && note<=81))return note;
+        const auto& preset=synth->presets[tsf_channel_get_preset_index(synth.get(),ch)];
+        bool hit=false;
+        for(int i=0;i<preset.regionNum;++i) {
+            const auto& r=preset.regions[i];
+            if(note>=r.lokey&&note<=r.hikey&&velocity>=r.lovel&&velocity<=r.hivel){hit=true;break;}
+        }
+        return drumKey(bank[ch],programs[ch],note,hit);
+    }
     int mapped[128]{}; // 1-based output pitch per held melody key
 
 
@@ -203,6 +235,7 @@ struct Engine::Impl {
     }
     Impl() {
         space.prepare(rate);
+        std::fill_n(pan,16,64);
         std::fill_n(cc7,16,127);
         std::fill_n(expression,16,127);
         sra=makeCore();
@@ -223,10 +256,12 @@ struct Engine::Impl {
     void volume(int ch) {
         if (!synth) return;
         float v=float(cc7[ch]*expression[ch])/(127.f*127.f);
-        tsf_channel_set_volume(synth.get(),ch,v*v*(song?1.f:gain[part(ch)]));
+        levels[ch]=v*v*(song?1.f:gain[part(ch)]);
+        tsf_channel_set_volume(synth.get(),ch,levels[ch]);
     }
     void program(int ch,int n) {
         programs[ch]=n;
+        bank[ch]=pendingBank[ch];
         if (!synth) return;
         if (!tsf_channel_set_presetnumber(synth.get(),ch,n,song?ch==9:part(ch)==1) ||
             !synth->presets[tsf_channel_get_preset_index(synth.get(),ch)].regionNum)
@@ -244,17 +279,17 @@ struct Engine::Impl {
         switch(status&240) {
         case 0x90:
             if (b) {
-                if (f) {
-                    if (played[ch][a]) tsf_channel_note_off(f,ch,a);
-                    tsf_channel_note_on(f,ch,a,b/127.f);
-                }
+                noteOff(ch,a);
+                int key=localKey(ch,a,b);
+                int route=song?0:studio.start(ch,bank[ch],programs[ch],key,b,pan[ch],wheel[ch],pedal[ch]);
+                routes[ch][a]=route?route:key;
+                if(f&&!route)tsf_channel_note_on(f,ch,key,b/127.f);
                 played[ch][a]=true;
                 break;
             }
             [[fallthrough]];
         case 0x80:
-            played[ch][a]=false;
-            if(f) tsf_channel_note_off(f,ch,a);
+            noteOff(ch,a);
             break;
         case 0xb0:
             if (a==7 || a==11) {
@@ -262,6 +297,11 @@ struct Engine::Impl {
                 volume(ch);
                 break;
             }
+            if(a==0)pendingBank[ch]=b;
+            if(a==10)pan[ch]=b;
+            if(a==64)pedal[ch]=b;
+            if(a==121){pan[ch]=64;pedal[ch]=wheel[ch]=0;}
+            studio.control(ch,a,b);
             if (a==120 || a==123) {
                 std::fill_n(played[ch],128,false);
                 if (!ch) std::fill_n(mapped,128,0);
@@ -270,7 +310,10 @@ struct Engine::Impl {
             if (a==121) { cc7[ch]=expression[ch]=127; volume(ch); }
             break;
         case 0xc0: program(ch,a); break;
-        case 0xe0: if (f) tsf_channel_set_pitchwheel(f,ch,a+128*b); break;
+        case 0xe0:
+            wheel[ch]=a+128*b-8192;
+            studio.control(ch,-1,wheel[ch]);
+            if (f) tsf_channel_set_pitchwheel(f,ch,a+128*b); break;
         }
     }
     void select(Chord c) {
@@ -372,6 +415,14 @@ bool Engine::loadStyle(const void* bytes,std::size_t length) {
     patch(p->gm);
     return true;
 }
+bool Engine::loadStudio(const std::string& folder,bool forSong) {
+    if(p->song || p->running || p->studio.ready)return false;
+    return p->studio.load(folder,p->rate,forSong);
+}
+void Engine::setStudioMask(int mask) {
+    // Old notes keep their route through release. Only new attacks switch.
+    p->studio.mask=mask&studioParts::all;
+}
 void Engine::prepare(double rate) {
     if (!(rate>=8000 && rate<=192000)) rate=48000;
     const auto n=static_cast<int>(std::lround(rate));
@@ -379,6 +430,7 @@ void Engine::prepare(double rate) {
         p->frame=(p->frame*n)/p->rate;
         p->rate=n;
         p->space.prepare(n);
+        p->studio.prepare(n);
     }
     if (p->synth) tsf_set_output(p->synth.get(),TSF_STEREO_UNWEAVED,n,-4.f);
 }
@@ -390,6 +442,7 @@ void Engine::render(float* left,float* right,int frames) {
         float block[quantum*2]{};
         if(p->song && p->synth) p->renderSong(block,n);
         else if (p->synth) tsf_render_float(p->synth.get(),block,n,0);
+        p->studio.render(block,n,p->levels,p->song?p->trackGain:nullptr);
         for(int i=0;i<n;++i) {
             float a=block[i], b=block[i+n];
             if (!std::isfinite(a) || !std::isfinite(b)) a=b=0;
@@ -425,6 +478,9 @@ void Engine::resetSong() {
     for(int i=0;i<f->voiceNum;++i) f->voices[i].playingPreset=-1;
     p->space.reset();
     for(int ch=0;ch<16;++ch) {
+        p->studio.control(ch,120,0);
+        p->pendingBank[ch]=p->bank[ch]=0;
+        tsf_channel_set_bank(f,ch,0);
         std::fill_n(p->played[ch],128,false);
         p->send(0xb0|ch,64,0);
         p->send(0xb0|ch,121,0);
