@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "Player.h"
+#include "Library.h"
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <map>
+namespace jam {
+inline String operator""_u(const char* s,size_t n){ return String::fromUTF8(s,(int)n); }
+using R=Rectangle<int>;
+using Fn=std::function<void()>;
+struct Pad {int root=0,type=0,bass=-1;};
+struct Studio final:Component,Timer,FileDragAndDropTarget{
+    Studio(File resources,File data);
+    ~Studio() override;
+    void paint(Graphics&) override;
+    void resized() override;
+    void timerCallback() override;
+    void mouseDown(const MouseEvent&) override;
+    void mouseDrag(const MouseEvent&) override;
+    void mouseUp(const MouseEvent&) override;
+    void mouseMove(const MouseEvent&) override;
+    void mouseExit(const MouseEvent&) override;
+    void mouseWheelMove(const MouseEvent&,const MouseWheelDetails&) override;
+    bool keyPressed(const KeyPress&) override;
+    bool isInterestedInFileDrag(const StringArray&) override{return true;}
+    void filesDropped(const StringArray&,int,int) override;
+    void visibilityChanged() override;
+    void focusLost(FocusChangeType) override;
+    void suspend();
+    void resume();
+    void save();
+private:
+    struct Hit{R r;Fn click;std::function<void(float)> drag;};
+   #if JUCE_IOS
+    Fn afterFirstPaint;
+   #endif
+    std::vector<Hit> hits;
+    std::map<int,int> fingers;
+    std::map<int,Hit> touches;
+    Player player;
+    State state;
+    File root,home;
+    Library library;
+    Item style,font;
+    Image logo;
+    std::unique_ptr<FileChooser> chooser;
+    TextEditor search;
+    std::unique_ptr<TextEditor> licence;
+    std::unique_ptr<MidiDeviceListConnection> connection;
+    ThreadPool pool{1};
+    Graphics* canvas=nullptr;
+    R bounds,viewport,keyboard;
+    std::vector<std::pair<R,int>> keys;
+    String message,selected,hoverId;
+    String styleFilter;
+    int page=0,bank=0,key=0,which=0,main=0,bars=4,oct=4,bpm=98;
+    bool busy=false,portrait=false,wide=false,shortView=false,numbers=false,showKeys=false,sounds=false;
+    int64 expiry=0,saveTime=0;
+    bool midiLight=false;
+    double lastTap=0;
+    float scroll=0,scrollMax=0;
+    int viewDownY=0,listFinger=-1;
+    float startScroll=0;
+    int mouseX=-1,mouseY=-1;
+    std::array<Pad,20> pads;
+    std::array<Pad,20> custom;
+    StringArray fav;
+    std::shared_ptr<std::atomic<int>> progress;
+    int batchSize=0;
+    std::unique_ptr<Component> modal;
+    void initPads(int);
+    void trigger(int);
+    void changeKey(int);
+    void changeBpm(int);
+    void togglePlay();
+    void recording();
+    void scene(bool,int);
+    void showMenu(R, StringArray, int, std::function<void(int)>,int first=0);
+    void edit(R,int,int);
+    void showLibrary(bool);
+    void switchTo(int);
+    void popupInfo();
+    void credentials(int);
+    void toast(String text,int ms=2800);
+    void confirm(String,String,Fn);
+    void later(){saveTime=Time::currentTimeMillis()+450;}
+    void load(Item,Item,int,bool=false);
+    void loadState(var,bool);
+    var current();
+    void pick(bool folder=false);
+    void processFiles(Array<URL>,int op=0,String id={});
+    void use(Item);
+    void drawHeader(R);
+    void drawDeck(R);
+    void drawPads(R);
+    void drawTransport(R);
+    void drawLoop(R);
+    void drawKeyboard(R);
+    void drawPlay(R);
+    void drawLibrary(R);
+    void drawMix(R);
+    void drawPorts(R);
+    void drawAbout(R);
+    void level(R,int,String,bool);
+    void label(R,String,float,Colour,bool bold=false,int just=Justification::centredLeft);
+    void box(R,Colour,float radius=10);
+    void line(R,Colour);
+    void tap(R,Fn,std::function<void(float)> drag={});
+    void btn(R,String,Fn,int look=0,float fs=16);
+    void menuBtn(R,String,Fn,int look=0);
+    int noteAt(Point<int>);
+    void clearFingers();
+    bool isHot(R r) const{return r.contains(mouseX,mouseY);}
+    bool saving=true;
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Studio)
+};
+}

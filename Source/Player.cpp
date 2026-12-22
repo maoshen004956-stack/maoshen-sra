@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "Player.h"
+namespace jam {
+Player::Player():Thread("MaoJam MIDI"){}
+Player::~Player(){
+    if(piano)piano->stop();
+    if(ctrl)ctrl->stop();
+    device.removeAudioCallback(this); device.closeAudioDevice();
+    stopThread(2000);silenceOut();
+}
+void Player::start(){
+    if(!isThreadRunning())startThread();
+    device.removeAudioCallback(this);
+    error=device.initialiseWithDefaultDevices(0,2);
+    if(error.isEmpty()){
+        auto setup=device.getAudioDeviceSetup();
+        if(setup.bufferSize>256){
+            setup.bufferSize=256;
+            if(device.setAudioDeviceSetup(setup,true).isNotEmpty() && device.getCurrentAudioDevice()==nullptr)
+                error=device.initialiseWithDefaultDevices(0,2);
+        }
+        device.addAudioCallback(this);
+    }
+    selectPorts();
+}
+void Player::silenceOut(){
+    const ScopedLock lock(outLock);
+    if(out)for(int i=1;i<=16;i++){
+        out->sendMessageNow(MidiMessage::controllerEvent(i,64,0));
+        out->sendMessageNow(MidiMessage::allSoundOff(i));
+    }
+}
+void Player::selectPorts(){
+    if(piano)piano->stop();
+    if(ctrl)ctrl->stop();
+    piano.reset();ctrl.reset();
+    portError.clear();
+    if(settings.input.isNotEmpty()){
+        piano=MidiInput::openDevice(settings.input,this);
+        if(!piano)portError=String::fromUTF8("键盘未连接");
+    }
+    if(settings.control.isNotEmpty() && settings.control!=settings.input){
+        ctrl=MidiInput::openDevice(settings.control,this);
+        if(!ctrl)portError=String::fromUTF8("控制器未连接");
+    }
+    sending=false;
+    {
+        const ScopedLock lock(outLock); silenceOut();
+        out.reset();
+        if(settings.output.isNotEmpty()) {
+            out=MidiOutput::openDevice(settings.output);
+            if(!out)portError=String::fromUTF8("输出端口未连接");
+        }
+        sending=out!=nullptr;
+    }
+    panic();
+    if(piano)piano->start();
+    if(ctrl)ctrl->start();
+}
+void Player::run(){
+    while(!threadShouldExit()){
+        {
+            const ScopedLock lock(outLock);
+            Event e;
+            while(output.pop(e)){
+                if(out){
+                    uint8 data[]={(uint8)e.s,(uint8)e.n,(uint8)e.v};
+                    out->sendMessageNow(MidiMessage(data, MidiMessage::getMessageLengthFromFirstByte(data[0]),0.0));
+                }
+            }
+            if(flush.exchange(false))silenceOut();
+        }
+        wait(sending.load()?1:40);
+    }
+}
+void Player::handleIncomingMidiMessage(MidiInput* src,const MidiMessage& msg){
+    if(msg.getRawDataSize()>3 || msg.getRawDataSize()<=0)return;
+    const auto* d=msg.getRawData();
+    if(d[0]>=0xf0 && d[0]!=0xfa && d[0]!=0xfb && d[0]!=0xfc)return;
+    const ScopedLock lock(producer);
+    if(!input.push({d[0],msg.getRawDataSize()>1?d[1]:0,msg.getRawDataSize()>2?d[2]:0,
+                    src==ctrl.get()?2:(ctrl?0:1)}))overrun=true;
+    midiActivity=true;
+}
+void Player::audioDeviceAboutToStart(AudioIODevice* dev){
+    SpinLock::ScopedLockType lock(gate);
+    rate=dev->getCurrentSampleRate();
+    if(engine)engine->prepare(rate);
+}
+void Player::audioDeviceStopped(){panic();}
+void Player::syncSettings(){
+    bindings=settings.map;
+    if(!engine)return;
+    for(int i=0;i<5;i++)engine->mix(i,settings.level[i]);
+    engine->effects(settings.verb,settings.chorus);
+    if(engine->status().melody_patch!=settings.patch) engine->patch(settings.patch);
+    engine->split(settings.split);
+}
+void Player::install(std::unique_ptr<Engine> e,int bpm){
+    e->prepare(rate);
+    e->setMidiOut([](void* ptr,int s,int n,int v){
+        auto& p=*static_cast<Player*>(ptr);
+        if(s>=0x80 && s<0xf0 && p.sending && !p.output.push({s,n,v,0}))p.flush=true;
+    },this);
+    {
+        SpinLock::ScopedLockType lk(gate);
+        engine.swap(e); snapshot={};flush=true;syncSettings();
+        if(bpm>0)engine->tempo(bpm);
+        snapshot.status=engine->status();
+    }
+}
+void Player::apply(){SpinLock::ScopedLockType lk(gate);syncSettings();}
+State Player::get(){SpinLock::ScopedLockType lk(gate);return snapshot;}
+void Player::cmd(int i){SpinLock::ScopedLockType lk(gate);if(engine)engine->command(i);}
+void Player::transport(int i){SpinLock::ScopedLockType lk(gate);if(engine)operate(i);}
+void Player::play(bool on){transport(on?0:1);}
+void Player::pad(int r,int t,int b){SpinLock::ScopedLockType lk(gate);if(engine)engine->chord(r,t,b);}
+void Player::note(int k,int v){SpinLock::ScopedLockType lk(gate);if(engine)engine->solo(k,v);}
+void Player::setTempo(int t){SpinLock::ScopedLockType lk(gate);if(engine){engine->tempo(t);snapshot.status=engine->status();}}
+void Player::loop(int bars){SpinLock::ScopedLockType lk(gate);if(engine)engine->loop(bars);}
+void Player::panic(){
+    SpinLock::ScopedLockType lk(gate);
+    if(engine)engine->panic();
+    flush=true;for(auto& h:held)h=false;
+}
+void Player::operate(int i){
+    if(i==0){if(!engine->status().playing)engine->command(0);}
+    else if(i==1)engine->command(1);
+    else if(i>=2 && i<=9)engine->command(i+6);
+    else if(i==10)engine->loop(-1);
+    else if(i==11)engine->loop(engine->loopInfo().mode==2?-2:0);
+}
+void Player::audioDeviceIOCallbackWithContext(const float* const*,int,float* const* o,int channels,int frames,const AudioIODeviceCallbackContext&){
+    for(int c=0;c<channels;c++)if(o[c])FloatVectorOperations::clear(o[c],frames);
+    SpinLock::ScopedTryLockType lk(gate);
+    if(!lk.isLocked() || !engine || !channels || !o[0])return;
+    if(overrun.exchange(false)){engine->panic();flush=true;}
+    Event e;
+    while(input.pop(e)){
+        if(e.s>=240){operate(e.s==252?1:0);continue;}
+        bool hit=false;
+        const int kind=e.s&240;
+        if(e.control && (kind==128 || kind==144 || kind==176)){
+            bool down=kind!=128 && e.v>0;
+            if(down){
+                const int slot=learn.exchange(-1);
+                if(slot>=0){
+                    learned.store((slot<<16)|(e.s<<8)|e.n);
+                    continue;
+                }
+            }
+            for(int k=0;k<12;k++){
+                if(!bindings[k].matches(kind==128?e.s+16:e.s,e.n))continue;
+                if(down && !held[k])operate(k);
+                held[k]=down;hit=true;break;
+            }
+        }
+        if(!hit && e.control!=2)engine->midi(e.s,e.n,e.v);
+    }
+    float temp[512];
+    for(int i=0;i<frames;i+=512)engine->render(o[0]+i,channels>1 && o[1]?o[1]+i:temp,jmin(512,frames-i));
+    snapshot.peak=jmax(snapshot.peak*0.92f,FloatVectorOperations::findMinAndMax(o[0],frames).getEnd());
+    snapshot.status=engine->status();snapshot.loop=engine->loopInfo();snapshot.samples+=frames;
+}
+}

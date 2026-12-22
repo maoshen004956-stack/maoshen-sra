@@ -1,0 +1,120 @@
+# <img src="Resources/Legal/Mark.png" width="42" alt=""> MaoJam
+
+MaoJam 是一款为 **Mac 和 iPhone** 设计的离线自动伴奏软件。点和弦垫或接入 MIDI 键盘，鼓、贝斯和伴奏会跟随和弦演奏。可以循环练一段即兴，也可以从前奏、主段、加花一直排练到尾奏。演奏时无需登录或联网。
+
+[演奏手册](Docs/Guide.md) · [完整曲库与真机续签](Docs/Full.md) · [风格清单](Tools/Styles/README.md) · [隐私说明](Docs/Privacy.md) · [发布检查](Docs/Release.md)
+
+<p>
+  <img src="Docs/Images/Mac.png" alt="Mac 演奏台，包含和弦垫、循环控制和独奏键盘" width="72%">
+  <img src="Docs/Images/iPhone-Max.png" alt="iPhone 竖屏演奏台，Main 和 Fill 分为两排" width="22%">
+</p>
+
+## 第一次演奏
+
+1. 打开「演奏」，先调低音量。默认风格是 Velvet Pop，速度为 98 BPM。
+2. 点「播放」，每小节依次点一次 **Cmaj7 → Am7 → Dm7 → G7**。第二圈按 **Fill B**，听加花如何带入 B 段。点「尾奏」收尾。
+3. 打开「素材库 → 音源」，选 **FluidR3 GM**，点「载入演奏」后重新播放。换回 **GeneralUser-GS** 即可对比同一段伴奏。切换音源保留风格和速度，会停止播放并清除临时循环。
+4. 练习独奏时，在「混音」调整各声部音量并保存到四个场景之一。场景会记住音源、风格、和弦垫、速度与混音，和弦循环只保留在本次演奏中。
+
+Mac 用空格启停，Esc 急停，和弦垫左上角显示快捷键。iPhone 竖屏的 Main A–D 与 Fill A–D 上下对应，横屏时两排按钮在左侧。底部可以切换和弦垫和独奏键盘。
+
+[查看 iPhone 横屏](Docs/Images/iPhone-Landscape.png) · [素材库](Docs/Images/Library.png) · [混音台](Docs/Images/Mixer.png)
+
+## 选择曲库
+
+| 本地构建 | 伴奏风格 | 音源 |
+| --- | --- | --- |
+| 基础版 | 10 套原创风格 | GeneralUser GS、FluidR3 GM |
+| 完整版（文件名含 `Full`） | 983 套，含原创 10 套、GM 182 套、Genos2 791 套 | 同上 |
+
+从 Git 新检出后默认构建基础版。完整曲库使用本机的 SRA-Web 素材，生成后可独立运行。原库的 973 个文件、安装包和开发签名资料均不进入 Git。
+
+两版都可以从「素材库」导入自己的 SF2、SF3 和兼容的伴奏风格。Mac 支持拖入文件或递归导入文件夹，iPhone 可从「文件」多选。重新导入同类同名素材会保留上一版，选中条目后可回滚。普通歌曲 MIDI 可能缺少伴奏分段。支持格式、大小限制和 MIDI 分区设置见[演奏手册](Docs/Guide.md)。
+
+## 从源码运行
+
+在 Mac 上安装完整 Xcode 和目标平台 SDK，并准备 CMake 3.22 以上版本、Ninja、Bash 和 curl。完整曲库的索引脚本还需要 Python 3。以下命令均在仓库根目录运行。
+
+### Mac
+
+```sh
+./Scripts/build.sh mac
+open cmake-build-apple/mac/MaoJam_artefacts/Release/MaoJam.app
+```
+
+首次构建自动下载并校验 JUCE 9.0.7 与 [FluidR3 GM](https://deb.debian.org/debian/pool/main/f/fluid-soundfont/)。约 142 MiB 的 SF2 文件保存在 `Resources/Sounds/`，可用 `./Scripts/prepare-fluid.sh` 单独恢复或校验。直接调用 CMake 前也要先运行该脚本。
+
+默认生成 macOS 13+ 的 Apple Silicon 与 Intel 通用程序，DMG 位于 `cmake-build-apple/Products/`。未设置 `MAC_SIGN_ID` 时使用本机临时签名。对外发行还需完成签名、公证与授权核对。
+
+### 加入原版 973 个风格
+
+先完成一次 Mac 构建，供索引工具链接本项目的编曲内核。将下面的路径换成包含 `gm/catalog.json` 和 `genos2/catalog.json` 的实际目录。
+
+```sh
+python3 Scripts/add-styles.py "/path/to/SRA-Web/site/assets"
+./Scripts/build.sh mac
+```
+
+脚本逐个读取风格的速度和拍号，复制文件并生成 `cmake-build-apple/Private/SRA/catalog.json`。此后同一构建目录下的 Mac 和 iPhone 构建都会包含完整库。要保留完整版并另做基础版，使用独立输出目录，避免残留资源。
+
+```sh
+MAOJAM_OUT="$PWD/cmake-build-apple-base" MAOJAM_BASE_ONLY=1 ./Scripts/build.sh mac
+```
+
+### iPhone
+
+部署目标为 iOS 16+。运行以下命令生成并打开 Xcode 工程，在 MaoJam 目标的 Signing & Capabilities 选择开发团队和可用的应用标识，再选择设备运行。
+
+```sh
+./Scripts/build.sh xcode
+open cmake-build-apple/xcode/MaoJam.xcodeproj
+```
+
+已有完整曲库、已配对的 iPhone 和开发账号时，可以用脚本自动签名并安装。先用第一条命令查找设备标识，再将第二条命令的两个占位参数替换成设备 UDID 和 Apple Team ID。
+
+```sh
+xcrun devicectl list devices
+./Scripts/install-iphone.sh "<DEVICE_UDID>" "<TEAM_ID>"
+```
+
+开发签名有有效期。续签时使用原团队和 Bundle ID 覆盖安装，避免卸载导致本机素材和场景丢失。详见[真机安装与续签](Docs/Full.md)。
+
+| 其他命令 | 用途 |
+| --- | --- |
+| `./Scripts/build.sh ios` | 编译真机 ARM64 版本，输出未签名的应用压缩包，不能直接安装 |
+| `./Scripts/build.sh sim` | 构建 Apple Silicon 上的 iPhone 模拟器版本 |
+| `./Scripts/build.sh qa` | 使用隔离数据运行 Mac 演奏与截图检查，之后重新执行 `mac` 恢复常规构建 |
+| `./Scripts/source-bundle.sh` | 使用已校验的 JUCE 缓存打包源码、两套音源、10 套原创风格和文档，选配曲库另备 |
+
+构建脚本默认使用 `cn.lbiya.maojam` 和构建号 `2`，可用 `BUNDLE_ID`、`BUILD_NUMBER` 调整。用 `MAOJAM_OUT` 指定绝对输出路径时，请在构建和生成曲库索引时使用同一路径。`JUCE_DIR` 可指向已解压的 JUCE 9.0.7 源码。
+
+## 回归测试
+
+以下命令使用默认 Mac 构建目录。音频内核测试可以单独运行，无需 JUCE 或音频输出设备。
+
+```sh
+Tests/Core/run.sh
+Tests/Library/run-mac.sh "$PWD/cmake-build-apple/deps/JUCE-9.0.7" \
+  "$PWD/cmake-build-apple/mac/MaoJam_artefacts/Release/MaoJam.app/Contents/Resources"
+
+cc -std=gnu99 -O2 -IVendor/libsracore Tools/Styles/verify.c Vendor/libsracore/*.c \
+  -lm -o /tmp/maojam-styles
+/tmp/maojam-styles Resources/Styles/*.mid
+
+c++ -std=c++17 -O2 -ICore Tests/Core/BankSwitch.cpp \
+  cmake-build-apple/mac/libMaoCore.a -o /tmp/maojam-banks
+/tmp/maojam-banks
+```
+
+上述检查覆盖和弦识别、播放时钟、循环、素材更新与回滚、120 次风格演奏和双音源往返切换。更多选项见[长测和内存检查](Tests/Core/README.md)。[首版验证记录](Docs/QA.md)记录了构建号 1 的测试范围。
+
+## 项目结构与许可
+
+| 目录 | 内容 |
+| --- | --- |
+| [Core](Core) · [Vendor](Vendor) | C++17 演奏引擎、libsracore 编曲、TinySoundFont 与 stb_vorbis 合成 |
+| [Source](Source) | JUCE 界面、实时音频回调、MIDI 设备与控制映射、本地素材管理 |
+| [Art](Art) · [Resources](Resources) | 图标、启动页、音源、风格、许可及隐私清单 |
+| [Scripts](Scripts) · [Tools](Tools) · [Tests](Tests) | 构建、曲库索引、风格生成、试听与回归检查 |
+
+项目代码按 [AGPL v3](LICENSE) 提供。第三方代码与素材各自保留原许可，详见[组件声明](Resources/Legal/Notices.txt)、[GeneralUser GS](Resources/Legal/GeneralUser-GS.txt) 和 [FluidR3 GM](Resources/Legal/FluidR3-GM.txt)。GM 与 Genos2 选配库仅用于本地试奏，公开分发前请核实相关权利并完成[发布检查](Docs/Release.md)。

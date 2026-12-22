@@ -1,0 +1,60 @@
+cmake_minimum_required(VERSION 3.22)
+project(MaoJam VERSION 1.0.0 LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_C_STANDARD 99)
+set(MAOJAM_ID "cn.lbiya.maojam" CACHE STRING "Bundle identifier")
+set(MAOJAM_BUILD 1 CACHE STRING "Build number")
+set(JUCE_DIR "" CACHE PATH "Pre-extracted JUCE 9.0.7")
+if(JUCE_DIR)
+  add_subdirectory("${JUCE_DIR}" JUCE EXCLUDE_FROM_ALL)
+else()
+  include(FetchContent)
+  FetchContent_Declare(JUCE URL https://codeload.github.com/juce-framework/JUCE/tar.gz/refs/tags/9.0.7
+    URL_HASH SHA256=3c05d36036cd218d4102183e202175a73560b97b083ae3b31a39e02ea012d4d9)
+  FetchContent_MakeAvailable(JUCE)
+endif()
+file(GLOB sra CONFIGURE_DEPENDS Vendor/libsracore/*.c)
+add_library(MaoCore STATIC Core/Engine.cpp ${sra})
+target_include_directories(MaoCore PUBLIC Core Vendor/libsracore Vendor)
+juce_add_gui_app(MaoJam
+    COMPANY_NAME "Maoshen Music" PRODUCT_NAME "MaoJam"
+    BUNDLE_ID "${MAOJAM_ID}" BUILD_VERSION "${MAOJAM_BUILD}"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Art/AppIcon.png"
+    TARGETED_DEVICE_FAMILY 1
+    LAUNCH_STORYBOARD_FILE "${CMAKE_CURRENT_SOURCE_DIR}/Art/LaunchScreen.storyboard"
+    STATUS_BAR_HIDDEN TRUE
+    MICROPHONE_PERMISSION_ENABLED FALSE
+    BACKGROUND_AUDIO_ENABLED TRUE
+    HARDENED_RUNTIME_ENABLED TRUE
+    PLIST_TO_MERGE "<plist><dict><key>CFBundleDisplayName</key><string>MaoJam</string><key>NSHumanReadableCopyright</key><string>© 2026 Maoshen Music</string></dict></plist>")
+target_sources(MaoJam PRIVATE Source/Main.cpp Source/Studio.cpp Source/Library.cpp Source/Player.cpp)
+target_compile_definitions(MaoJam PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_MODAL_LOOPS_PERMITTED=0 MAOJAM_VERSION="${PROJECT_VERSION}")
+target_link_libraries(MaoJam PRIVATE MaoCore juce::juce_audio_devices juce::juce_gui_basics)
+foreach(dir IN ITEMS Styles Sounds Legal)
+  file(GLOB assetfiles CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/${dir}/*")
+  foreach(asset IN LISTS assetfiles)
+    target_sources(MaoJam PRIVATE "${asset}")
+    set_source_files_properties("${asset}" PROPERTIES HEADER_FILE_ONLY TRUE MACOSX_PACKAGE_LOCATION "Resources/${dir}")
+  endforeach()
+endforeach()
+set(MAOJAM_SRA_DIR "" CACHE PATH "Optional indexed private SRA-Web library")
+if(MAOJAM_SRA_DIR)
+  if(NOT EXISTS "${MAOJAM_SRA_DIR}/catalog.json")
+    message(FATAL_ERROR "Run Scripts/add-styles.py to prepare the local SRA library")
+  endif()
+  juce_add_bundle_resources_directory(MaoJam "${MAOJAM_SRA_DIR}")
+endif()
+set_target_properties(MaoJam PROPERTIES XCODE_ATTRIBUTE_CODE_SIGN_STYLE Automatic XCODE_GENERATE_SCHEME TRUE)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  target_sources(MaoJam PRIVATE Art/LaunchMark.png)
+  set_source_files_properties(Art/LaunchMark.png PROPERTIES HEADER_FILE_ONLY TRUE MACOSX_PACKAGE_LOCATION Resources)
+  set_target_properties(MaoJam PROPERTIES XCODE_ATTRIBUTE_SUPPORTS_MACCATALYST NO)
+endif()
+target_sources(MaoJam PRIVATE Resources/PrivacyInfo.xcprivacy Docs/Privacy.md)
+set_source_files_properties(Resources/PrivacyInfo.xcprivacy PROPERTIES HEADER_FILE_ONLY TRUE MACOSX_PACKAGE_LOCATION Resources)
+set_source_files_properties(Docs/Privacy.md PROPERTIES HEADER_FILE_ONLY TRUE MACOSX_PACKAGE_LOCATION Resources/Legal)
+option(MAOJAM_QA "Include automated local smoke tests" OFF)
+if(MAOJAM_QA)
+  set_source_files_properties(Source/Main.cpp Source/Studio.cpp PROPERTIES COMPILE_DEFINITIONS MAOJAM_QA=1)
+endif()
