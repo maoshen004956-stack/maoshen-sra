@@ -16,6 +16,8 @@ struct Settings {
     float level[5]={0.78f,0.86f,0.88f,0.83f,0.94f},verb=.15f,chorus=.07f;
     std::array<Binding,12> map;
     String input, output, control;
+    String audioOutput, pairDevice; // empty output follows the system
+    int outputPair=0;
     Settings() {int nums[]={118,119,65,66,67,68,80,81,82,83,117,114};for(int i=0;i<12;++i)map[i].number=nums[i];}
 };
 struct State {SraStatus status{}; LoopInfo loop; float peak=0; uint64_t samples=0; };
@@ -38,6 +40,15 @@ public:
     ~Player() override;
     void start();
     void selectPorts();
+   #if !JUCE_IOS
+    StringArray outputNames(bool rescan=false);
+    String systemOutput() const;
+    String activeOutput() const;
+    int outputChannels() const;
+    int activePair() const;
+    bool selectOutput(const String& name,int pair);
+    void checkOutput(bool retry=false);
+   #endif
     void install(std::unique_ptr<Engine>,int bpm);
     void apply();
     void setSongPage(bool);
@@ -73,6 +84,11 @@ private:
     void operate(int);
     void syncSettings();
     void silenceOut();
+   #if !JUCE_IOS
+    bool openOutput(const String& name,int pair);
+    String lastTarget;
+    std::atomic<bool> switching{false};
+   #endif
     std::unique_ptr<Engine> engine;
     std::unique_ptr<SongDeck> deck;
     bool songPage=false;

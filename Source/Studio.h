@@ -33,6 +33,11 @@ private:
     struct Hit{R r;Fn click;std::function<void(float)> drag;};
    #if JUCE_IOS
     Fn afterFirstPaint;
+    std::unique_ptr<Component> routePicker;
+    R routeBounds() const;
+   #else
+    void chooseOutput(R);
+    void choosePair(R);
    #endif
     std::vector<Hit> hits;
     std::map<int,int> fingers;
@@ -108,6 +113,11 @@ private:
     void pick(bool folder=false);
     void processFiles(Array<URL>,int op=0,String id={});
     void use(Item);
+    int settingsReturn=0;
+    int outputTick=0;
+    String routeName;
+    double routeRate=0;
+    void drawOutput(R);
     void drawHeader(R);
     static bool loadVoice(Engine&,const Item&);
     void pickSong();

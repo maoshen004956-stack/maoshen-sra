@@ -11,6 +11,7 @@ Player::~Player(){
 void Player::start(){
     if(!isThreadRunning())startThread();
     device.removeAudioCallback(this);
+   #if JUCE_IOS
     error=device.initialiseWithDefaultDevices(0,2);
     if(error.isEmpty()){
         auto setup=device.getAudioDeviceSetup();
@@ -19,10 +20,101 @@ void Player::start(){
             if(device.setAudioDeviceSetup(setup,true).isNotEmpty() && device.getCurrentAudioDevice()==nullptr)
                 error=device.initialiseWithDefaultDevices(0,2);
         }
-        device.addAudioCallback(this);
     }
+   #else
+    // Initialise JUCE's output-only manager even if the saved USB device is gone.
+    AudioDeviceManager::AudioDeviceSetup setup;
+    setup.outputDeviceName=settings.audioOutput;
+    setup.bufferSize=256;
+    setup.useDefaultInputChannels=false;
+    error=device.initialise(0,2,nullptr,false,{},&setup);
+    if(error.isNotEmpty())error=device.initialiseWithDefaultDevices(0,2);
+    checkOutput(true);
+   #endif
+    device.addAudioCallback(this);
     selectPorts();
 }
+#if !JUCE_IOS
+StringArray Player::outputNames(bool rescan){
+    if(auto* type=device.getCurrentDeviceTypeObject()){
+        if(rescan)type->scanForDevices();
+        return type->getDeviceNames(false);
+    }
+    return {};
+}
+String Player::systemOutput() const {
+    if(auto* type=device.getCurrentDeviceTypeObject())
+        return type->getDeviceNames(false)[type->getDefaultDeviceIndex(false)];
+    return {};
+}
+String Player::activeOutput() const {
+    auto* d=device.getCurrentAudioDevice();
+    return d && d->isOpen() && d->isPlaying()?device.getAudioDeviceSetup().outputDeviceName:String();
+}
+int Player::outputChannels() const {
+    auto* d=device.getCurrentAudioDevice();
+    return d?d->getOutputChannelNames().size():0;
+}
+int Player::activePair() const {
+    auto* d=device.getCurrentAudioDevice();
+    return d?jmax(0,d->getActiveOutputChannels().findNextSetBit(0))/2:0;
+}
+bool Player::openOutput(const String& name,int pair){
+    if(name.isEmpty() || pair<0 || pair>511)return false;
+    const auto previous=device.getAudioDeviceSetup();
+    const bool same=activeOutput()==name;
+    if(same && pair==activePair())return true;
+    if(same && pair>0 && pair*2+1>=outputChannels())return false;
+    AudioDeviceManager::AudioDeviceSetup setup;
+    setup.outputDeviceName=name;
+    setup.useDefaultInputChannels=false;
+    setup.useDefaultOutputChannels=false;
+    setup.outputChannels.setRange(pair*2,2,true);
+    // Keep the new interface's own sample rate. Do not carry the old clock across.
+    setup.sampleRate=same?previous.sampleRate:0;
+    setup.bufferSize=same?previous.bufferSize:256;
+    switching=true;
+    if(activeOutput().isEmpty())device.closeAudioDevice();
+    bool ok=device.setAudioDeviceSetup(setup,false).isEmpty() && activeOutput()==name
+              && activePair()==pair && (pair==0 || pair*2+1<outputChannels());
+    if(!ok){
+        device.closeAudioDevice();
+        if(previous.outputDeviceName.isNotEmpty())device.setAudioDeviceSetup(previous,false);
+        if(activeOutput().isEmpty())device.initialiseWithDefaultDevices(0,2);
+    }
+    switching=false;
+    error=activeOutput().isEmpty()?String::fromUTF8("没有可用的音频输出"):String();
+    if(error.isNotEmpty())panic();
+    return ok;
+}
+bool Player::selectOutput(const String& name,int pair){
+    const auto target=name.isEmpty()?systemOutput():name;
+    if(!outputNames().contains(target) || !openOutput(target,pair))return false;
+    settings.audioOutput=name;
+    settings.pairDevice=target;
+    settings.outputPair=pair;
+    lastTarget=target;
+    error.clear();
+    return true;
+}
+void Player::checkOutput(bool retry){
+    // Run on the message thread. JUCE detects hot-plug changes, but CoreAudio
+    // can also change its default while the old interface stays connected.
+    const auto names=outputNames();
+    const auto target=names.contains(settings.audioOutput)?settings.audioOutput:systemOutput();
+    const bool changed=target!=lastTarget;
+    lastTarget=target;
+    if(target.isEmpty()){
+        error=String::fromUTF8("没有可用的音频输出");
+        return;
+    }
+    const int pair=settings.pairDevice==target?settings.outputPair:0;
+    if(retry || changed || (error.isEmpty() && activeOutput().isEmpty())){
+        if(!openOutput(target,pair) && pair>0)openOutput(target,0);
+    }
+    if(activeOutput().isNotEmpty())error.clear();
+}
+#endif
 void Player::silenceOut(){
     const ScopedLock lock(outLock);
     if(out)for(int i=1;i<=16;i++){
@@ -88,7 +180,12 @@ void Player::audioDeviceAboutToStart(AudioIODevice* dev){
     if(engine)engine->prepare(rate);
     if(deck)deck->prepare(rate);
 }
-void Player::audioDeviceStopped(){panic();}
+void Player::audioDeviceStopped(){
+   #if !JUCE_IOS
+    if(switching.load())return;
+   #endif
+    panic();
+}
 void Player::syncSettings(){
     bindings=settings.map;
     if(deck) {

@@ -5,6 +5,10 @@
 #include <CoreFoundation/CoreFoundation.h>
 #endif
 namespace jam {
+#if JUCE_IOS
+std::unique_ptr<Component> makeRoutePicker();
+String currentRouteName();
+#endif
 namespace {
 const Colour paper(0xfff3f1e9), ink(0xff182b28), sub(0xff64716b), mint(0xffbcf5d4),
     hot(0xffef552f), ghost(0xffe6e6dd), white(0xfffffef9), dark(0xff122925), dim(0xff91a99f);
@@ -67,6 +71,8 @@ Studio::Studio(File assets,File data):root(assets),home(data),library(assets,dat
         weak->repaint();
     };
    #if JUCE_IOS
+    routePicker=makeRoutePicker();
+    addChildComponent(*routePicker);
     afterFirstPaint=std::move(openDevices);
    #else
     openDevices();
@@ -110,6 +116,7 @@ var Studio::current(){
     auto* o=new DynamicObject;var v(o);auto& s=player.settings;
     auto put=[&](Identifier k,var x){o->setProperty(k,x);};
     put("songBank",songBank.id);put("version",1);put("style",style.id);put("font",font.id);put("bpm",bpm);put("key",key);put("bank",bank);put("pad",which);
+    put("audioOutput",s.audioOutput);put("pairDevice",s.pairDevice);put("outputPair",s.outputPair);
     put("numbers",numbers);put("oct",oct);put("bars",bars);put("patch",s.patch);put("split",s.split);
     put("reverb",s.verb);put("chorus",s.chorus);put("input",s.input);put("output",s.output);put("control",s.control);
     Array<var> levels,customs,maps,likes;
@@ -143,6 +150,8 @@ void Studio::loadState(var v,bool first){
             int a=v["pads"][i];custom[i]={jlimit(0,11,a&15),jlimit(0,26,(a>>4)&31),jlimit(-1,11,(a>>9)-1)};
         }
         if(first){
+            s.audioOutput=v["audioOutput"].toString();s.pairDevice=v["pairDevice"].toString();
+            s.outputPair=jlimit(0,511,int(v["outputPair"]));
             s.input=v["input"].toString();s.output=v["output"].toString();s.control=v["control"].toString();
             if(v["map"].size()==12)for(int i=0;i<12;i++){int a=v["map"][i];s.map[i]={(a>>8)&255,(a&255)-1,(a>>16)-1};}
             if(auto* list=v["fav"].getArray())for(auto& k:*list)fav.addIfNotAlreadyThere(k.toString());
@@ -296,7 +305,9 @@ void Studio::edit(R r,int idx,int field){
 void Studio::switchTo(int i){
     clearFingers();if(i!=3)player.learn=-1;
     if(online){++cloudSerial;cloudWait=false;online=false;cloudSearch.setVisible(false);}
-    player.setSongPage(i==5);voiceTrack=-1;
+    if(i==4 && page!=4)settingsReturn=page;
+    player.setSongPage(i==5 || (i==4 && settingsReturn==5));voiceTrack=-1;
+    outputTick=0;
     scrub=-1;scrubFinger=-1;
     if(i==5) refreshSongs();
     page=i;scroll=0;licence.reset();search.setVisible(i==1);
@@ -320,6 +331,12 @@ void Studio::resized(){
     if(wide)oct=jmin(6,oct);
     portrait=bounds.getWidth()<595;shortView=!portrait && !wide;
     int gap=wide?26:12; bounds=bounds.reduced(gap,wide?12:5);
+   #if JUCE_IOS
+    if(routePicker){
+        routePicker->setBounds(routeBounds());
+        routePicker->setVisible(page==4 && !licence);
+    }
+   #endif
     if(online)cloudLayout();
     if(licence)licence->setBounds(bounds.withTrimmedTop(wide?116:87));
     if(page==1){
@@ -331,6 +348,18 @@ void Studio::resized(){
     repaint();
 }
 void Studio::timerCallback(){
+    if(connection && --outputTick<=0){
+        outputTick=24;
+       #if JUCE_IOS
+        const auto name=page==4?currentRouteName():String();
+       #else
+        player.checkOutput();
+        const auto name=player.activeOutput();
+       #endif
+        if(routeName!=name || routeRate!=player.rate.load()){
+            routeName=name;routeRate=player.rate.load();repaint();
+        }
+    }
     auto next=player.get();
     auto previousSong=playback;
     if(online && !cloudWait && cloudResize>0 && Time::getMillisecondCounterHiRes()>=cloudResize)cloudList(cloudPage);
@@ -417,9 +446,13 @@ void Studio::drawHeader(R r){
     if(wide){
         canvas->setColour(midiLight?hot:player.ready()?Colour(0xff418969):dim);
         canvas->fillEllipse(float(info.getX()+4),float(r.getCentreY()-4),8,8);
+       #if !JUCE_IOS
+        auto audio=info.withTrimmedRight(35);
+        tap(audio,[this,audio]{chooseOutput(audio);});
+       #endif
         label(info.withTrimmedLeft(20),player.ready()?String(int(player.rate.load()/100)/10.,1)+" kHz":"载入中"_u,14,sub);
     }
-    btn(info.removeFromRight(34).withSizeKeepingCentre(32,32),"•••"_u,[this]{switchTo(page==4?0:4);},page==4?1:4,15);
+    btn(info.removeFromRight(34).withSizeKeepingCentre(32,32),"•••"_u,[this]{switchTo(page==4?settingsReturn:4);},page==4?1:4,15);
     auto tabs=r.withSizeKeepingCentre(jmin(wide?480:365,r.getWidth()-8),wide?42:36);
     box(tabs,ghost,12);
     const int pages[]={0,5,1,2,3};
@@ -847,12 +880,85 @@ void Studio::drawPorts(R r){
         tap(a.removeFromRight(30),[this,i]{player.learn=-1;player.settings.map[i].number=-1;player.apply();later();});
     }
 }
+#if JUCE_IOS
+R Studio::routeBounds() const {
+    auto r=bounds.withTrimmedTop((wide?66:45)+(wide?54:40)).withHeight(wide?106:shortView?62:86);
+    return r.removeFromRight(wide?90:64).withSizeKeepingCentre(wide?56:46,wide?56:46);
+}
+#else
+static String channelLabel(int pair){
+    return String(2*pair+1)+" / "+String(2*pair+2);
+}
+void Studio::chooseOutput(R button){
+    auto names=player.outputNames(true);
+    const auto system=player.systemOutput();
+    auto labels=names;
+    labels.insert(0,system.isEmpty()?"跟随系统"_u:"跟随系统  ·  "_u+system);
+    const auto& chosen=player.settings.audioOutput;
+    int selected=chosen.isEmpty()?0:names.indexOf(chosen)+1;
+    if(chosen.isNotEmpty() && !selected)selected=-1;
+    showMenu(button,labels,selected,[this,names](int i){
+        String name=i?names[i-1]:String();
+        const auto target=i?name:player.systemOutput();
+        const int pair=target==player.settings.pairDevice?player.settings.outputPair:0;
+        if(player.selectOutput(name,pair))toast("当前输出  ·  "_u+player.activeOutput());
+        else toast("切换失败，请检查声卡连接或占用情况"_u);
+    });
+}
+void Studio::choosePair(R button){
+    const auto active=player.activeOutput();
+    StringArray pairs;
+    for(int i=0;i<player.outputChannels()/2;++i)pairs.add(channelLabel(i));
+    if(pairs.size()<2)return;
+    showMenu(button,pairs,player.activePair(),[this,active](int i){
+        const auto target=player.settings.audioOutput.isEmpty()?player.systemOutput():player.settings.audioOutput;
+        if(active!=player.activeOutput() || target!=active || !player.selectOutput(player.settings.audioOutput,i))
+            toast("输出已变化，请重新选择通道"_u);
+    });
+}
+#endif
+void Studio::drawOutput(R r){
+    r.removeFromTop(3);r.removeFromBottom(3);
+    box(r,white,12);
+    auto a=r.reduced(wide?18:12,wide?12:6);
+    auto hz=String(player.rate.load()/1000.,1)+" kHz";
+   #if JUCE_IOS
+    auto control=routeBounds();
+    box(control,mint,10);
+    a=a.withRight(control.getX()-10);
+    auto title=a.removeFromTop(wide?28:shortView?17:23);
+    label(title,"输出声卡"_u,wide?17:14,sub,true);
+    if(routeName.isNotEmpty())label(title,hz,wide?15:12,sub,false,end);
+    label(a,routeName.isEmpty()?"系统音频输出"_u:routeName,wide?22:16,ink,true);
+   #else
+    const auto active=player.activeOutput();
+    const auto& chosen=player.settings.audioOutput;
+    const bool fallback=chosen.isNotEmpty() && active!=chosen;
+    auto controls=a.removeFromTop(wide?44:32);
+    label(controls.removeFromLeft(wide?100:72),"输出声卡"_u,wide?19:15,ink,true);
+    btn(controls.removeFromRight(wide?84:64),"刷新"_u,[this]{
+        player.outputNames(true);player.checkOutput(true);repaint();
+    },4,wide?16:14);
+    controls.removeFromRight(10);
+    if(player.outputChannels()>=4 && !fallback){
+        auto channels=controls.removeFromRight(wide?200:152);
+        label(channels.removeFromLeft(wide?83:48),wide?"输出通道"_u:"通道"_u,wide?16:14,sub,true);
+        menuBtn(channels,channelLabel(player.activePair()),[this,channels]{choosePair(channels);},4);
+        controls.removeFromRight(wide?24:12);
+    }
+    menuBtn(controls,chosen.isEmpty()?"跟随系统"_u:chosen,[this,controls]{chooseOutput(controls);},4);
+    const auto status=active.isEmpty()?"没有可用的输出设备"_u:
+        (fallback?"首选声卡不可用，当前输出  ·  "_u:"当前输出  ·  "_u)+active+"    "+hz;
+    label(a.withTrimmedTop(wide?5:0),status,wide?16:13,fallback || active.isEmpty()?hot:sub);
+   #endif
+}
 void Studio::drawAbout(R r){
     auto head=r.removeFromTop(wide?54:40);
-    label(head,"MaoJam   /   "+String(MAOJAM_VERSION),wide?25:19,ink,true);
-    btn(head.removeFromRight(83).reduced(0,3),licence?"返回"_u:"完成"_u,[this]{if(licence){licence.reset();resized();}else switchTo(0);},1,15);
+    label(head.withTrimmedRight(88),licence?"关于 MaoJam"_u:"设置与帮助"_u,wide?25:19,ink,true);
+    btn(head.removeFromRight(83).reduced(0,3),licence?"返回"_u:"完成"_u,[this]{if(licence){licence.reset();resized();}else switchTo(settingsReturn);},1,15);
     if(licence)return;
-    auto legal=r.removeFromBottom(shortView?76:wide?105:98);
+    drawOutput(r.removeFromTop(wide?106:shortView?62:86));
+    auto legal=r.removeFromBottom(shortView?66:wide?88:90);
     StringArray names{"组件与许可"_u,"AGPL v3","音源授权"_u,"JUCE","隐私政策"_u};
     for(int i=0;i<5;i++){
         auto a=wide?cell(legal.withSizeKeepingCentre(legal.getWidth(),46),i,5):cell(row(legal,i/3,2),i%3,3);
@@ -862,8 +968,16 @@ void Studio::drawAbout(R r){
    #if !JUCE_IOS
     help.add("空格播放或停止，Esc 急停，数字和字母键演奏和弦。"_u);
    #endif
-    r.reduce(0,8);int h=jmin(51,r.getHeight()/help.size());
-    for(int i=0;i<help.size();i++)label(r.removeFromTop(h),help[i],wide?(i?18:23):i?15:18,i?sub:ink,i==0);
+    r.reduce(0,shortView?3:8);
+    const int cols=shortView?2:1, rows=(help.size()-1+cols-1)/cols;
+    auto title=r.removeFromTop(wide?40:shortView?20:30);
+    label(title,help[0],wide?21:16,ink,true);
+    label(title,"MaoJam  "+String(MAOJAM_VERSION),wide?15:12,sub,false,end);
+    const int h=jmin(49,r.getHeight()/rows);
+    for(int i=1;i<help.size();i++){
+        auto a=cell(r,(i-1)/rows,cols,12);
+        label(a.withY(a.getY()+h*((i-1)%rows)).withHeight(h),help[i],wide?17:shortView?13:15,sub);
+    }
 }
 int Studio::noteAt(juce::Point<int> p){
     for(auto it=keys.rbegin();it!=keys.rend();++it)if(it->first.contains(p))return it->second;
@@ -934,7 +1048,7 @@ bool Studio::keyPressed(const KeyPress& e){
     if(e==KeyPress::escapeKey){player.panic();player.learn=-1;clearFingers();repaint();return true;}
     if(e.getModifiers().isCommandDown())return false;
     if(e==KeyPress::spaceKey){
-        if(page==5)player.controlSong(Player::Toggle);else togglePlay();
+        if(page==5 || (page==4 && settingsReturn==5))player.controlSong(Player::Toggle);else togglePlay();
         repaint();return true;
     }
     if(page!=0)return false;

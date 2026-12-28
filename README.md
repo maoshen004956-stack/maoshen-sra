@@ -1,6 +1,6 @@
 # <img src="Resources/Legal/Mark.png" width="42" alt=""> MaoJam
 
-MaoJam 是一款为 **Mac 和 iPhone** 设计的自动伴奏与 MIDI 播放软件。点和弦垫或接入 MIDI 键盘，鼓、贝斯和伴奏会跟随和弦演奏。可以循环练一段即兴，也可以从前奏、主段、加花一直排练到尾奏。演奏时无需登录或联网。
+MaoJam 是一款为 **Mac、iPhone 和 iPad** 设计的自动伴奏与 MIDI 播放软件。点和弦垫或接入 MIDI 键盘，鼓、贝斯和伴奏会跟随和弦演奏。可以循环练一段即兴，也可以从前奏、主段、加花一直排练到尾奏。演奏时无需登录或联网。
 
 [演奏手册](Docs/Guide.md) · [完整曲库与真机续签](Docs/Full.md) · [风格清单](Tools/Styles/README.md) · [隐私说明](Docs/Privacy.md) · [发布检查](Docs/Release.md)
 
@@ -19,6 +19,10 @@ MaoJam 是一款为 **Mac 和 iPhone** 设计的自动伴奏与 MIDI 播放软�
 Mac 用空格启停，Esc 急停，和弦垫左上角显示快捷键。iPhone 竖屏的 Main A–D 与 Fill A–D 上下对应，横屏时两排按钮在左侧。底部可以切换和弦垫和独奏键盘。
 
 [查看 iPhone 横屏](Docs/Images/iPhone-Landscape.png) · [素材库](Docs/Images/Library.png) · [混音台](Docs/Images/Mixer.png)
+
+## 选择输出声卡
+
+点右上角「••• → 设置与帮助」，在「输出声卡」查看当前设备和实际采样率。Mac 可以选择「跟随系统」或指定声卡，四路及以上的声卡还可以选择立体声输出通道。宽屏下也可直接点顶部的采样率切换声卡。iPhone 和 iPad 点右侧的系统输出图标，USB 音频设备由系统管理。[查看输出设置](Docs/Images/AudioOutput.png)
 
 ## 浏览与缓存在线歌曲
 

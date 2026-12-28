@@ -4,7 +4,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 99)
 set(MAOJAM_ID "cn.lbiya.maojam" CACHE STRING "Bundle identifier")
-set(MAOJAM_BUILD 12 CACHE STRING "Build number")
+set(MAOJAM_BUILD 13 CACHE STRING "Build number")
 set(JUCE_DIR "" CACHE PATH "Pre-extracted JUCE 9.0.7")
 if(JUCE_DIR)
   add_subdirectory("${JUCE_DIR}" JUCE EXCLUDE_FROM_ALL)
@@ -21,7 +21,7 @@ juce_add_gui_app(MaoJam
     COMPANY_NAME "Maoshen Music" PRODUCT_NAME "MaoJam"
     BUNDLE_ID "${MAOJAM_ID}" BUILD_VERSION "${MAOJAM_BUILD}"
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Art/AppIcon.png"
-    TARGETED_DEVICE_FAMILY 1
+    TARGETED_DEVICE_FAMILY "1,2"
     LAUNCH_STORYBOARD_FILE "${CMAKE_CURRENT_SOURCE_DIR}/Art/LaunchScreen.storyboard"
     STATUS_BAR_HIDDEN TRUE
     MICROPHONE_PERMISSION_ENABLED FALSE
@@ -47,7 +47,8 @@ if(MAOJAM_SRA_DIR)
 endif()
 set_target_properties(MaoJam PROPERTIES XCODE_ATTRIBUTE_CODE_SIGN_STYLE Automatic XCODE_GENERATE_SCHEME TRUE)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-  target_sources(MaoJam PRIVATE Art/LaunchMark.png)
+  target_sources(MaoJam PRIVATE Art/LaunchMark.png Source/AudioRoute.mm)
+  target_link_libraries(MaoJam PRIVATE juce::juce_gui_extra "-framework AVKit" "-framework AVFAudio")
   set_source_files_properties(Art/LaunchMark.png PROPERTIES HEADER_FILE_ONLY TRUE MACOSX_PACKAGE_LOCATION Resources)
   set_target_properties(MaoJam PROPERTIES XCODE_ATTRIBUTE_SUPPORTS_MACCATALYST NO)
 endif()
